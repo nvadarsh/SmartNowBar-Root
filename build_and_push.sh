@@ -10,7 +10,7 @@ fi
 # Remove obsolete v1/v2 file so `unzip -o` upgrades never fail compilation
 rm -f app/src/main/java/dev/curtana/smartnowbar/core/CardActionDispatcher.kt
 git add -A
-git commit -m "Smart Now Bar Root v3.2.1: Remove stale CardActionDispatcher.kt and fix AccessibilityEvent null check" || echo "No new changes to commit."
+git commit -m "Smart Now Bar Root v4.1: Fixed-size YouTube Music-style skip and play/pause controls" || echo "No new changes to commit."
 
 if ! git remote get-url origin >/dev/null 2>&1; then
   gh repo create "$REPO_NAME" --public --source=. --remote=origin --push

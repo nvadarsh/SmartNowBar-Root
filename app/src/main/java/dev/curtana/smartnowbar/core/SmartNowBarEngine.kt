@@ -117,13 +117,14 @@ class SmartNowBarEngine {
         return if (idx >= 0) idx else 0
     }
 
-    fun cycleTab(cfg: NowBarConfig, delta: Int) {
+    fun cycleTab(cfg: NowBarConfig, delta: Int): Boolean {
         val snap = _state.value
         val tabs = buildActiveTabs(snap, cfg)
-        if (tabs.size <= 1) return
+        if (tabs.size <= 1) return false
         val cur = resolveSelectedTabIndex(tabs, snap)
         val next = ((cur + delta) % tabs.size + tabs.size) % tabs.size
         _state.update { it.copy(selectedTabId = tabs[next].tabId) }
+        return true
     }
 
     fun filteredRecentApps(

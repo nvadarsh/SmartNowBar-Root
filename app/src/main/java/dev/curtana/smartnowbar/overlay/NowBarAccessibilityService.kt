@@ -69,8 +69,10 @@ class NowBarAccessibilityService : AccessibilityService() {
     private var isLocked = false
     private var isPeekOpen = false
     private var isShadeOpen = false
+    private var isGameForeground = false
     private var isLandscape = false
     private var shadeProbeJob: Job? = null
+    private var autoCycleJob: Job? = null
     private var lastShadeProbeMs = 0L
     private var lastSlotSignature: String = ""
     private var tickJob: Job? = null
@@ -216,6 +218,7 @@ class NowBarAccessibilityService : AccessibilityService() {
 
         startTickLoop()
         startShadeWatchLoop()
+        startAutoCycleLoop()
     }
 
     private fun startTickLoop() {
@@ -243,12 +246,37 @@ class NowBarAccessibilityService : AccessibilityService() {
      * the notification shade or Quick Settings control panel holds window focus.
      * Uses mCurrentFocus / mFocusedWindow (more reliable than NotificationShade isVisible).
      */
+
+    /**
+     * Flows the compact pill smoothly across active background items (Music / BT / Charging /
+     * Progress / Ongoing) unless the user just swiped manually or the expanded deck is open.
+     */
+    private fun startAutoCycleLoop() {
+        autoCycleJob?.cancel()
+        autoCycleJob = scope.launch {
+            while (isActive) {
+                val cfg = SmartNowBarRuntime.config.value
+                val waitMs = cfg.autoCycleSeconds.coerceIn(2, 10) * 1000L
+                delay(waitMs)
+                if (!isScreenOn || !cfg.overlayEnabled || !cfg.autoCycleCompactPill || isPeekOpen) continue
+                if (isGameForeground && cfg.gameModeHideDuringPlay && !isShadeOpen) continue
+                val sinceSwipe = android.os.SystemClock.elapsedRealtime() - SmartNowBarRuntime.lastManualSwipeElapsedMs
+                if (sinceSwipe < 12_000L) continue
+                val state = SmartNowBarRuntime.engine.state.value
+                if (SmartNowBarRuntime.engine.buildActiveTabs(state, cfg).size > 1) {
+                    SmartNowBarRuntime.engine.cycleTab(cfg, 1)
+                }
+            }
+        }
+    }
+
     private fun startShadeWatchLoop() {
         shadeProbeJob?.cancel()
         shadeProbeJob = scope.launch {
             while (isActive) {
                 val cfg = SmartNowBarRuntime.config.value
-                if (cfg.overlayEnabled && cfg.hideWhenShadeOpen && isScreenOn && !isLocked &&
+                val needsShadeWatch = cfg.hideWhenShadeOpen || (cfg.gameModeHideDuringPlay && isGameForeground)
+                if (cfg.overlayEnabled && needsShadeWatch && isScreenOn && !isLocked &&
                     SmartNowBarRuntime.rootGranted.value == true
                 ) {
                     probeShadeFocus()
@@ -279,7 +307,8 @@ class NowBarAccessibilityService : AccessibilityService() {
 
     private fun triggerImmediateShadeProbe() {
         val cfg = SmartNowBarRuntime.config.value
-        if (!cfg.overlayEnabled || !cfg.hideWhenShadeOpen || !isScreenOn || isLocked) return
+        val needsShadeWatch = cfg.hideWhenShadeOpen || (cfg.gameModeHideDuringPlay && isGameForeground)
+        if (!cfg.overlayEnabled || !needsShadeWatch || !isScreenOn || isLocked) return
         if (SmartNowBarRuntime.rootGranted.value != true) return
         scope.launch { probeShadeFocus() }
     }
@@ -287,7 +316,7 @@ class NowBarAccessibilityService : AccessibilityService() {
     private fun applyShadeState(open: Boolean) {
         if (open == isShadeOpen) return
         isShadeOpen = open
-        if (isShadeOpen) {
+        if (isShadeOpen && !isGameForeground) {
             cancelAutoClose()
             isPeekOpen = false
             expandedView?.stopAutoCloseBar()
@@ -309,7 +338,8 @@ class NowBarAccessibilityService : AccessibilityService() {
         ) {
             val pkg = event.packageName?.toString().orEmpty()
             val cfg = SmartNowBarRuntime.config.value
-            if (!isLocked && cfg.hideWhenShadeOpen && pkg == "com.android.systemui") {
+            val needsShadeWatch = cfg.hideWhenShadeOpen || (cfg.gameModeHideDuringPlay && isGameForeground)
+            if (!isLocked && needsShadeWatch && pkg == "com.android.systemui") {
                 val cls = event.className?.toString().orEmpty()
                 val textJoined = event.text?.joinToString(" ").orEmpty()
                 val looksLikeShade = textJoined.contains("notification shade", ignoreCase = true) ||
@@ -321,7 +351,7 @@ class NowBarAccessibilityService : AccessibilityService() {
                     applyShadeState(true)
                 }
                 triggerImmediateShadeProbe()
-            } else if (!isLocked && cfg.hideWhenShadeOpen &&
+            } else if (!isLocked && needsShadeWatch &&
                 eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 pkg.isNotBlank() && pkg != packageName
             ) {
@@ -334,6 +364,16 @@ class NowBarAccessibilityService : AccessibilityService() {
             if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 pkg.isNotBlank() && !AppInfoCache.shouldIgnoreForRecents(this, pkg)
             ) {
+                val nowGame = AppInfoCache.isGameApp(this, pkg, cfg.customGamePackages)
+                if (nowGame != isGameForeground) {
+                    isGameForeground = nowGame
+                    if (isGameForeground) {
+                        cancelAutoClose()
+                        isPeekOpen = false
+                    }
+                    refreshCutoutBudget(cfg)
+                    updateVisibilityAndParams(cfg)
+                }
                 val prevPkg = SmartNowBarRuntime.engine.state.value.currentApp?.packageName
                 if (pkg != prevPkg) {
                     SmartNowBarRuntime.recordAppOpened(this, pkg)
@@ -354,6 +394,7 @@ class NowBarAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         cancelAutoClose()
+        autoCycleJob?.cancel()
         shadeProbeJob?.cancel()
         tickJob?.cancel()
         scope.cancel()
@@ -380,6 +421,7 @@ class NowBarAccessibilityService : AccessibilityService() {
                 if (isPeekOpen) closePeekAnimated() else openPeekAnimated()
             },
             onCompactSwipe = { delta ->
+                SmartNowBarRuntime.lastManualSwipeElapsedMs = android.os.SystemClock.elapsedRealtime()
                 SmartNowBarRuntime.engine.cycleTab(SmartNowBarRuntime.config.value, delta)
             },
             onInteraction = { }
@@ -558,8 +600,12 @@ class NowBarAccessibilityService : AccessibilityService() {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 x = 0
                 y = dp(cfg.expandedBottomMarginDp)
+            } else if (isGameForeground && cfg.gameModeHideDuringPlay && isShadeOpen) {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = dp(cfg.compactOffsetYDp + 2)
             } else {
-                // Top-left beside clock on unlocked screen
+                // Top-left beside clock up to center cutout on unlocked screen
                 gravity = Gravity.TOP or Gravity.START
                 x = dp(cfg.compactOffsetXDp)
                 y = dp(cfg.compactOffsetYDp)
@@ -597,20 +643,31 @@ class NowBarAccessibilityService : AccessibilityService() {
     private fun refreshCutoutBudget(cfg: NowBarConfig) {
         val metrics = runCatching { windowManager.currentWindowMetrics }.getOrNull() ?: return
         val screenW = metrics.bounds.width()
-        val budget = if (isLocked) {
-            // No camera punch-hole at the bottom of the lock screen — use wide pill space.
-            (screenW - dp(40)).coerceAtLeast(dp(160))
-        } else {
-            val cutoutLeft = metrics.windowInsets.displayCutout?.boundingRects
-                ?.firstOrNull { it.top < dp(80) }
-                ?.left
-                ?: (screenW / 2)
-            val offsetPx = dp(cfg.compactOffsetXDp)
-            (cutoutLeft - offsetPx - dp(6)).coerceAtLeast(0)
+        val inGameShade = isGameForeground && cfg.gameModeHideDuringPlay && isShadeOpen && !isLocked
+        val budget = when {
+            isLocked -> {
+                // Keep lock-screen pill compact horizontally (~half screen width by default, auto-wrapping content)
+                val maxPct = cfg.lockPillMaxWidthPercent.coerceIn(35, 85) / 100f
+                (screenW * maxPct).toInt().coerceAtLeast(dp(130))
+            }
+            inGameShade -> {
+                // While peeking at shade/time inside a game, allow clean width up to half screen
+                (screenW * 0.56f).toInt().coerceAtLeast(dp(140))
+            }
+            else -> {
+                val cutoutLeft = metrics.windowInsets.displayCutout?.boundingRects
+                    ?.firstOrNull { it.top < dp(80) }
+                    ?.left
+                    ?: (screenW / 2)
+                val offsetPx = dp(cfg.compactOffsetXDp)
+                (cutoutLeft - offsetPx - dp(4)).coerceAtLeast(0)
+            }
         }
-        val hideForShade = cfg.hideWhenShadeOpen && isShadeOpen && !isLocked
+        val hideForGame = !isLocked && isGameForeground && cfg.gameModeHideDuringPlay && !isShadeOpen
+        val hideForShade = !isLocked && !isGameForeground && cfg.hideWhenShadeOpen && isShadeOpen
+        val hideForLandscape = isLandscape && !inGameShade
         SmartNowBarRuntime.engine.updateLayoutConstraints(
-            shadeExpanded = isLandscape || hideForShade,
+            shadeExpanded = hideForLandscape || hideForGame || hideForShade,
             availableWidthPx = budget
         )
     }
@@ -626,11 +683,16 @@ class NowBarAccessibilityService : AccessibilityService() {
         val lockExpanded = isLocked && cfg.showOnLockScreen && (isPeekOpen || cfg.lockScreenExpandedByDefault)
         val unlockExpanded = !isLocked && isPeekOpen
 
-        val hideForShade = cfg.hideWhenShadeOpen && isShadeOpen && !isLocked
-        val showExpanded = cfg.overlayEnabled && isScreenOn && !hideForShade && hasExpandedContent && (lockExpanded || unlockExpanded)
-        val showCompact = cfg.overlayEnabled && isScreenOn && !isLandscape && !hideForShade && hasCompactSlot && (
-            if (isLocked) cfg.showOnLockScreen && !showExpanded
-            else cfg.showCompactStatusBar
+        val inGameShade = !isLocked && isGameForeground && cfg.gameModeHideDuringPlay && isShadeOpen
+        val hideForGame = !isLocked && isGameForeground && cfg.gameModeHideDuringPlay && !isShadeOpen
+        val hideForShade = !isLocked && !isGameForeground && cfg.hideWhenShadeOpen && isShadeOpen
+        val showExpanded = cfg.overlayEnabled && isScreenOn && !hideForGame && !hideForShade && hasExpandedContent && (lockExpanded || unlockExpanded)
+        val showCompact = cfg.overlayEnabled && isScreenOn && (!isLandscape || inGameShade) && !hideForGame && !hideForShade && hasCompactSlot && (
+            when {
+                isLocked -> cfg.showOnLockScreen && !showExpanded
+                inGameShade -> true
+                else -> cfg.showCompactStatusBar
+            }
         )
 
         compactView?.let { v ->

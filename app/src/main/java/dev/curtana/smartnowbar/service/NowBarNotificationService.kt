@@ -38,6 +38,7 @@ import dev.curtana.smartnowbar.core.SmartNowBarRuntime
 import dev.curtana.smartnowbar.core.SystemEventKind
 import dev.curtana.smartnowbar.root.BluetoothDumpsysParser
 import dev.curtana.smartnowbar.root.CurtanaSysfsReader
+import dev.curtana.smartnowbar.root.RootAutoSetup
 import dev.curtana.smartnowbar.root.RootRecentAppsReader
 import dev.curtana.smartnowbar.root.RootShell
 import kotlinx.coroutines.CoroutineScope
@@ -60,7 +61,7 @@ class NowBarNotificationService : NotificationListenerService() {
         const val ACTION_LYRIC_BRIDGE = "dev.curtana.smartnowbar.ACTION_LYRIC_UPDATE"
         const val MAX_ARTWORK_PX = 256
         const val SYSFS_POLL_MS = 1_500L
-        const val BT_DUMPSYS_POLL_MS = 20_000L
+        const val BT_DUMPSYS_POLL_MS = 10_000L
         const val MEM_POLL_MS = 12_000L
         const val PEEK_DURATION_MS = 4_200L
     }
@@ -232,9 +233,12 @@ class NowBarNotificationService : NotificationListenerService() {
             val hasRoot = RootShell.hasRoot()
             SmartNowBarRuntime.setRootGranted(hasRoot)
             if (hasRoot) {
-                val seeded = RootRecentAppsReader.queryRecentTaskPackages(maxItems = 16)
-                if (seeded.isNotEmpty()) {
-                    SmartNowBarRuntime.seedRecentPackages(this@NowBarNotificationService, seeded)
+                // Auto-grant BLUETOOTH_CONNECT so connected earbuds & icons work right away.
+                if (!hasBluetoothConnect()) {
+                    RootAutoSetup.grantRuntimePermission(packageName, Manifest.permission.BLUETOOTH_CONNECT)
+                }
+                if (SmartNowBarRuntime.config.value.useRootBtDumpsys) {
+                    refreshBluetoothViaDumpsys()
                 }
             }
             startAdaptiveRootLoops()
@@ -342,9 +346,7 @@ class NowBarNotificationService : NotificationListenerService() {
                 .collectLatest { (useBt, screenOn, hasRoot) ->
                     if (!useBt || !hasRoot || !screenOn) return@collectLatest
                     while (isActive) {
-                        if (hasBluetoothConnect() && connectedBtAddress != null) {
-                            refreshBluetoothViaDumpsys()
-                        }
+                        refreshBluetoothViaDumpsys()
                         delay(BT_DUMPSYS_POLL_MS)
                     }
                 }
@@ -373,8 +375,17 @@ class NowBarNotificationService : NotificationListenerService() {
 
     private fun refreshBluetoothViaDumpsys() {
         serviceScope.launch {
+            val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+            if (adapter != null && !adapter.isEnabled) {
+                connectedBtAddress = null
+                connectedBtName = null
+                SmartNowBarRuntime.engine.updateBluetooth(null)
+                return@launch
+            }
             val hint = BluetoothDumpsysParser.queryConnectedHint(connectedBtName, connectedBtAddress)
             if (hint != null) {
+                connectedBtAddress = hint.address
+                connectedBtName = hint.deviceName
                 val prev = SmartNowBarRuntime.engine.state.value.bluetooth?.takeIf { it.address == hint.address }
                 SmartNowBarRuntime.engine.updateBluetooth(
                     hint.copy(
@@ -384,6 +395,12 @@ class NowBarNotificationService : NotificationListenerService() {
                         casePercent = hint.casePercent ?: prev?.casePercent
                     )
                 )
+            } else {
+                // If dumpsys confirmed no active/connected device, clear stale chip.
+                val prev = SmartNowBarRuntime.engine.state.value.bluetooth
+                if (prev != null && connectedBtAddress == null) {
+                    SmartNowBarRuntime.engine.updateBluetooth(null)
+                }
             }
         }
     }

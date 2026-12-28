@@ -1,45 +1,39 @@
 package dev.curtana.smartnowbar.root
 
 /**
- * Lightweight root helpers for:
- *  - Seeding recent app package names from Android's ActivityTaskManager recents stack.
- *  - Sampling RSS RAM usage (MB) per package via `ps` (much lighter than dumpsys meminfo).
+ * Root helpers strictly for apps the user actually opened in the foreground:
+ *  - queryMemoryMbByPackage: lightweight RSS RAM readout via `ps`.
+ *  - forceStopApp: closes a recent app when tapping its small X badge.
  */
 object RootRecentAppsReader {
-    private val pkgRegex = Regex("""([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)""")
     private val psLineRegex = Regex("""^\s*([0-9]+)\s+(\S+)""")
+    private val safePkgRegex = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+$""")
 
-    suspend fun queryRecentTaskPackages(maxItems: Int = 15): List<String> {
-        val output = RootShell.exec(
-            "dumpsys activity recents | grep -E 'A=[0-9]+:|realActivity=|Task[{]' | head -n 60"
-        ).getOrNull() ?: return emptyList()
+    private val protectedPackages = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.settings"
+    )
 
-        val result = LinkedHashSet<String>()
-        output.lineSequence().forEach { line ->
-            // Prefer explicit A=uid:packageName or component packageName/Activity
-            val compMatch = Regex("""(?:A=[0-9]+:|realActivity=)([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)""").find(line)
-            val pkg = compMatch?.groupValues?.getOrNull(1)
-                ?: pkgRegex.find(line)?.groupValues?.getOrNull(1)
-            if (pkg != null && pkg.contains('.')) {
-                result.add(pkg)
-                if (result.size >= maxItems) return result.toList()
-            }
+    suspend fun forceStopApp(packageName: String, selfPackage: String): Result<Unit> {
+        if (!safePkgRegex.matches(packageName)) {
+            return Result.failure(IllegalArgumentException("Invalid package name"))
         }
-        return result.toList()
+        if (packageName == selfPackage || packageName in protectedPackages) {
+            return Result.failure(IllegalArgumentException("Refusing to stop system or self package"))
+        }
+        return RootShell.exec("am force-stop '$packageName'", timeoutMs = 2_500L).map { }
     }
 
     suspend fun queryMemoryMbByPackage(targetPackages: Set<String>): Map<String, Int> {
         if (targetPackages.isEmpty()) return emptyMap()
-        val output = RootShell.exec(
-            "ps -A -o RSS,NAME 2>/dev/null"
-        ).getOrNull() ?: return emptyMap()
+        val output = RootShell.exec("ps -A -o RSS,NAME 2>/dev/null").getOrNull() ?: return emptyMap()
 
         val totalsKb = HashMap<String, Long>()
         output.lineSequence().drop(1).forEach { line ->
             val m = psLineRegex.find(line) ?: return@forEach
             val rssKb = m.groupValues[1].toLongOrNull() ?: return@forEach
-            val procName = m.groupValues[2]
-            val basePkg = procName.substringBefore(':')
+            val basePkg = m.groupValues[2].substringBefore(':')
             if (basePkg in targetPackages) {
                 totalsKb[basePkg] = (totalsKb[basePkg] ?: 0L) + rssKb
             }

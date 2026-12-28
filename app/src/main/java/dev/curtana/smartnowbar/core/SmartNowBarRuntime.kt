@@ -20,7 +20,12 @@ object SmartNowBarRuntime {
     private const val KEY_LOCK_EXPANDED_DEFAULT = "cfg_lock_expanded_default_v5"
     private const val KEY_LOCK_SHOW_RECENTS = "cfg_lock_show_recents_v5"
     private const val KEY_HIDE_ON_SHADE = "cfg_hide_on_shade_v6"
-    private const val KEY_SHOW_CURRENT_APP = "cfg_show_current_app"
+    private const val KEY_SHOW_CURRENT_APP = "cfg_show_current_app_v7"
+    private const val KEY_AUTO_CYCLE_PILL = "cfg_auto_cycle_pill_v7"
+    private const val KEY_AUTO_CYCLE_SEC = "cfg_auto_cycle_sec_v7"
+    private const val KEY_GAME_MODE_HIDE = "cfg_game_mode_hide_v7"
+    private const val KEY_CUSTOM_GAMES = "cfg_custom_games_v7"
+    private const val KEY_LOCK_PILL_MAX_PCT = "cfg_lock_pill_max_pct_v7"
     private const val KEY_COMPACT_ICON_IDLE = "cfg_compact_icon_idle"
     private const val KEY_SHOW_RECENTS = "cfg_show_recents"
     private const val KEY_SHOW_APP_STATUS_MEM = "cfg_show_app_status_mem"
@@ -36,7 +41,7 @@ object SmartNowBarRuntime {
     private const val KEY_ENABLE_BLUR = "cfg_enable_blur"
     private const val KEY_COMPACT_X_DP = "cfg_compact_x_dp"
     private const val KEY_COMPACT_Y_DP = "cfg_compact_y_dp"
-    private const val KEY_COMPACT_H_DP = "cfg_compact_h_dp"
+    private const val KEY_COMPACT_H_DP = "cfg_compact_h_dp_v7"
     private const val KEY_EXPANDED_BOTTOM_DP = "cfg_expanded_bottom_dp"
     private const val KEY_BG_COLOR = "cfg_bg_color_v4"
     private const val KEY_ACCENT_COLOR = "cfg_accent_color"
@@ -116,7 +121,11 @@ object SmartNowBarRuntime {
             lockScreenExpandedByDefault = p.getBoolean(KEY_LOCK_EXPANDED_DEFAULT, false),
             showRecentsOnLockScreen = p.getBoolean(KEY_LOCK_SHOW_RECENTS, false),
             hideWhenShadeOpen = p.getBoolean(KEY_HIDE_ON_SHADE, true),
-            showCurrentAppInPill = p.getBoolean(KEY_SHOW_CURRENT_APP, true),
+            showCurrentAppInPill = p.getBoolean(KEY_SHOW_CURRENT_APP, false),
+            autoCycleCompactPill = p.getBoolean(KEY_AUTO_CYCLE_PILL, true),
+            autoCycleSeconds = p.getInt(KEY_AUTO_CYCLE_SEC, 4).coerceIn(2, 10),
+            gameModeHideDuringPlay = p.getBoolean(KEY_GAME_MODE_HIDE, true),
+            customGamePackages = p.getStringSet(KEY_CUSTOM_GAMES, emptySet())?.toSet() ?: emptySet(),
             compactIconOnlyIdle = p.getBoolean(KEY_COMPACT_ICON_IDLE, false),
             showRecentAppsRow = p.getBoolean(KEY_SHOW_RECENTS, true),
             showAppStatusAndMemory = p.getBoolean(KEY_SHOW_APP_STATUS_MEM, true),
@@ -132,7 +141,8 @@ object SmartNowBarRuntime {
             enableArtBlur = p.getBoolean(KEY_ENABLE_BLUR, true),
             compactOffsetXDp = p.getInt(KEY_COMPACT_X_DP, 72),
             compactOffsetYDp = p.getInt(KEY_COMPACT_Y_DP, 4),
-            compactHeightDp = p.getInt(KEY_COMPACT_H_DP, 26),
+            compactHeightDp = p.getInt(KEY_COMPACT_H_DP, 30),
+            lockPillMaxWidthPercent = p.getInt(KEY_LOCK_PILL_MAX_PCT, 56).coerceIn(35, 85),
             expandedBottomMarginDp = p.getInt(KEY_EXPANDED_BOTTOM_DP, 36),
             bgColorHex = p.getString(KEY_BG_COLOR, "#0F141F") ?: "#0F141F",
             accentColorHex = p.getString(KEY_ACCENT_COLOR, "#7FB7FF") ?: "#7FB7FF",
@@ -158,6 +168,11 @@ object SmartNowBarRuntime {
             .putBoolean(KEY_LOCK_SHOW_RECENTS, updated.showRecentsOnLockScreen)
             .putBoolean(KEY_HIDE_ON_SHADE, updated.hideWhenShadeOpen)
             .putBoolean(KEY_SHOW_CURRENT_APP, updated.showCurrentAppInPill)
+            .putBoolean(KEY_AUTO_CYCLE_PILL, updated.autoCycleCompactPill)
+            .putInt(KEY_AUTO_CYCLE_SEC, updated.autoCycleSeconds)
+            .putBoolean(KEY_GAME_MODE_HIDE, updated.gameModeHideDuringPlay)
+            .putStringSet(KEY_CUSTOM_GAMES, updated.customGamePackages.toSet())
+            .putInt(KEY_LOCK_PILL_MAX_PCT, updated.lockPillMaxWidthPercent)
             .putBoolean(KEY_COMPACT_ICON_IDLE, updated.compactIconOnlyIdle)
             .putBoolean(KEY_SHOW_RECENTS, updated.showRecentAppsRow)
             .putBoolean(KEY_SHOW_APP_STATUS_MEM, updated.showAppStatusAndMemory)
@@ -188,7 +203,11 @@ object SmartNowBarRuntime {
         _config.value = updated
     }
 
+    @Volatile
+    var lastManualSwipeElapsedMs: Long = 0L
+
     fun recordAppOpened(context: Context, packageName: String) {
+        if (!AppInfoCache.isRealLaunchableApp(context, packageName)) return
         val now = System.currentTimeMillis()
         val label = AppInfoCache.getLabel(context, packageName)
         engine.updateCurrentApp(CurrentAppSnapshot(packageName, label, now))
@@ -206,18 +225,16 @@ object SmartNowBarRuntime {
         publishRecentsSnapshot()
     }
 
-    fun seedRecentPackages(context: Context, packages: List<String>) {
-        val baseTime = System.currentTimeMillis() - 60_000L
-        packages.forEachIndexed { idx, pkg ->
-            if (!recentHistory.containsKey(pkg) && !AppInfoCache.shouldIgnoreForRecents(context, pkg)) {
-                recentHistory[pkg] = RecentAppEntry(
-                    packageName = pkg,
-                    label = AppInfoCache.getLabel(context, pkg),
-                    lastActiveMs = baseTime - (idx * 30_000L),
-                    isCurrent = false
-                )
-            }
+    fun removeRecentApp(packageName: String) {
+        recentHistory.remove(packageName)
+        if (engine.state.value.currentApp?.packageName == packageName) {
+            engine.updateCurrentApp(null)
         }
+        publishRecentsSnapshot()
+    }
+
+    fun clearRecentApps() {
+        recentHistory.clear()
         publishRecentsSnapshot()
     }
 

@@ -84,8 +84,8 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        content.addView(header("Smart Now Bar · v3.2 Shade Fix (Curtana)", 20f))
-        content.addView(caption("Swipeable themed tabs (Music / BT / Charging / Activities / Torch), Recent Apps row below, opaque zero-bleed cards, auto-close, and persistent su shell (stops Magisk toast spam)."))
+        content.addView(header("Smart Now Bar · v4.1 YT Media (Curtana)", 20f))
+        content.addView(caption("Auto-flowing background pill, fixed BT auto-grant & media card height, foreground-only Recent Apps with close X, and Game Mode shade peek."))
 
         // --- Card 1: Root & Permissions ---
         val statusCard = card()
@@ -114,9 +114,11 @@ class MainActivity : AppCompatActivity() {
                 val accComp = ComponentName(this@MainActivity, NowBarAccessibilityService::class.java).flattenToString()
                 val r1 = RootAutoSetup.enableNotificationListener(listenerComp)
                 val r2 = RootAutoSetup.enableAccessibilityService(accComp)
+                val r3 = RootAutoSetup.grantRuntimePermission(packageName, Manifest.permission.BLUETOOTH_CONNECT)
+                refreshStatusLabels()
                 setupMessageText.text = when {
-                    r1.isSuccess && r2.isSuccess -> "Enabled Notification Listener & Accessibility Overlay."
-                    else -> "Listener=${r1.exceptionOrNull()?.message ?: "OK"} | Overlay=${r2.exceptionOrNull()?.message ?: "OK"}"
+                    r1.isSuccess && r2.isSuccess && r3.isSuccess -> "Enabled Listener, Accessibility Overlay & Bluetooth Connect."
+                    else -> "Listener=${r1.exceptionOrNull()?.message ?: "OK"} | Overlay=${r2.exceptionOrNull()?.message ?: "OK"} | BT=${r3.exceptionOrNull()?.message ?: "OK"}"
                 }
             }
         })
@@ -140,6 +142,7 @@ class MainActivity : AppCompatActivity() {
             mode = SmartNowBarView.Mode.COMPACT_STATUS_BAR,
             engine = SmartNowBarRuntime.engine,
             onCompactSwipe = { delta ->
+                SmartNowBarRuntime.lastManualSwipeElapsedMs = android.os.SystemClock.elapsedRealtime()
                 SmartNowBarRuntime.engine.cycleTab(SmartNowBarRuntime.config.value, delta)
             }
         )
@@ -183,12 +186,27 @@ class MainActivity : AppCompatActivity() {
         recentCard.addView(button("Manage App Blacklist / Filter") {
             openBlacklistDialog()
         })
-        recentCard.addView(caption("All X / Cancel buttons are removed — cards auto-close on timeout, outside tap, app switch, or lock-screen sleep."))
+        recentCard.addView(button("Clear Recent Apps List") {
+            SmartNowBarRuntime.clearRecentApps()
+        })
+        recentCard.addView(caption("Only apps you actually open appear here (no random background apps). Each tile has a small × button to close it; activity/media tabs auto-close."))
         content.addView(recentCard)
 
         // --- Card 4: Dynamic Island Features & Auto-Close ---
         val islandCard = card()
-        islandCard.addView(sectionTitle("4. Dynamic Island & Auto-Close"))
+        islandCard.addView(sectionTitle("4. Auto-Flow, Game Mode & Dynamic Island"))
+        islandCard.addView(switchRow("Auto-Flow Pill Between Active Items", initialCfg.autoCycleCompactPill) {
+            updateCfg { copy(autoCycleCompactPill = it) }
+        })
+        islandCard.addView(sliderRow("Auto-Flow Interval (seconds)", initialCfg.autoCycleSeconds, 2, 10) {
+            updateCfg { copy(autoCycleSeconds = it) }
+        })
+        islandCard.addView(switchRow("Game Mode: Show Only When Shade Opens", initialCfg.gameModeHideDuringPlay) {
+            updateCfg { copy(gameModeHideDuringPlay = it) }
+        })
+        islandCard.addView(button("Manage Custom Games List") {
+            openCustomGamesDialog()
+        })
         islandCard.addView(sliderRow("Auto-Close Timeout (seconds)", initialCfg.autoCloseSeconds, 3, 15) {
             updateCfg { copy(autoCloseSeconds = it) }
         })
@@ -242,8 +260,11 @@ class MainActivity : AppCompatActivity() {
         styleCard.addView(sliderRow("Status-Bar Top Y Offset (dp)", initialCfg.compactOffsetYDp, 0, 24) {
             updateCfg { copy(compactOffsetYDp = it) }
         })
-        styleCard.addView(sliderRow("Compact Capsule Height (dp)", initialCfg.compactHeightDp, 20, 36) {
+        styleCard.addView(sliderRow("Compact Capsule Height (dp)", initialCfg.compactHeightDp, 22, 40) {
             updateCfg { copy(compactHeightDp = it) }
+        })
+        styleCard.addView(sliderRow("Lock Pill Max Width (%)", initialCfg.lockPillMaxWidthPercent, 35, 85) {
+            updateCfg { copy(lockPillMaxWidthPercent = it) }
         })
         styleCard.addView(sliderRow("Lock-Screen Bottom Margin (dp)", initialCfg.expandedBottomMarginDp, 12, 160) {
             updateCfg { copy(expandedBottomMarginDp = it) }
@@ -380,6 +401,31 @@ class MainActivity : AppCompatActivity() {
                 updateCfg { copy(blacklistedPackages = currentBlacklist.toSet()) }
                 blacklistSummaryText.text = blacklistLabel(currentBlacklist.size)
                 SmartNowBarRuntime.logEvent("Updated blacklist (${currentBlacklist.size} apps hidden)")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+
+    private fun openCustomGamesDialog() {
+        val apps = AppInfoCache.listLaunchableApps(this)
+        if (apps.isEmpty()) {
+            setupMessageText.text = "No launchable apps returned by PackageManager."
+            return
+        }
+        val selected = SmartNowBarRuntime.config.value.customGamePackages.toMutableSet()
+        val labels = apps.map { it.label }.toTypedArray()
+        val checked = BooleanArray(apps.size) { i -> apps[i].packageName in selected }
+
+        AlertDialog.Builder(this)
+            .setTitle("Custom Games (Hide Until Shade Opens)")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                val pkg = apps[which].packageName
+                if (isChecked) selected.add(pkg) else selected.remove(pkg)
+            }
+            .setPositiveButton("Save") { _, _ ->
+                updateCfg { copy(customGamePackages = selected.toSet()) }
+                SmartNowBarRuntime.logEvent("Updated games list (${selected.size} custom)")
             }
             .setNegativeButton("Cancel", null)
             .show()

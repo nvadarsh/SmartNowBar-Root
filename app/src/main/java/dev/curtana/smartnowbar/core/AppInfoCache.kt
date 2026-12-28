@@ -2,6 +2,7 @@ package dev.curtana.smartnowbar.core
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
 import android.util.LruCache
 import java.util.concurrent.ConcurrentHashMap
@@ -14,9 +15,61 @@ data class InstalledAppItem(
 object AppInfoCache {
     private val iconCache = LruCache<String, Drawable>(64)
     private val labelCache = ConcurrentHashMap<String, String>()
+    private val launchableCache = ConcurrentHashMap<String, Boolean>()
+    private val gameCache = ConcurrentHashMap<String, Boolean>()
+
+    private val knownGamePackages = setOf(
+        "com.pubg.imobile",
+        "com.tencent.ig",
+        "com.pubg.krmobile",
+        "com.rekoo.pubgm",
+        "com.dts.freefireth",
+        "com.dts.freefiremax",
+        "com.mojang.minecraftpe",
+        "com.activision.callofduty.shooter",
+        "com.mobile.legends",
+        "com.supercell.clashofclans",
+        "com.supercell.clashroyale",
+        "com.supercell.brawlstars",
+        "com.miHoYo.GenshinImpact",
+        "com.HoYoverse.hkrpgoversea",
+        "com.riotgames.league.wildrift",
+        "com.ea.gp.fifamobile",
+        "com.gameloft.android.ANMP.GloftA9HM",
+        "com.miniclip.carrom",
+        "com.innersloth.spacemafia"
+    )
 
     @Volatile
     private var cachedLauncherPackages: Set<String>? = null
+
+    fun isRealLaunchableApp(context: Context, packageName: String): Boolean {
+        if (packageName.isBlank()) return false
+        launchableCache[packageName]?.let { return it }
+        val ok = runCatching {
+            val pm = context.packageManager
+            val hasLaunch = pm.getLaunchIntentForPackage(packageName) != null
+            val hasIcon = pm.getApplicationIcon(packageName) != null
+            hasLaunch && hasIcon
+        }.getOrDefault(false)
+        launchableCache[packageName] = ok
+        return ok
+    }
+
+    @Suppress("DEPRECATION")
+    fun isGameApp(context: Context, packageName: String, customGames: Set<String>): Boolean {
+        if (packageName.isBlank()) return false
+        if (packageName in customGames) return true
+        if (packageName in knownGamePackages) return true
+        gameCache[packageName]?.let { return it }
+        val isGame = runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            info.category == ApplicationInfo.CATEGORY_GAME ||
+                (info.flags and ApplicationInfo.FLAG_IS_GAME) != 0
+        }.getOrDefault(false)
+        gameCache[packageName] = isGame
+        return isGame
+    }
 
     fun getIcon(context: Context, packageName: String): Drawable? {
         iconCache.get(packageName)?.let { return it }
@@ -66,8 +119,11 @@ object AppInfoCache {
         if (packageName == "com.android.permissioncontroller" || packageName == "com.google.android.permissioncontroller") {
             return true
         }
+        if (packageName.startsWith("com.google.android.packageinstaller") || packageName == "com.android.packageinstaller") {
+            return true
+        }
         if (isHomeLauncher(context, packageName)) return true
-        return false
+        return !isRealLaunchableApp(context, packageName)
     }
 
     fun listLaunchableApps(context: Context): List<InstalledAppItem> = runCatching {

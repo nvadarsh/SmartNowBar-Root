@@ -4,9 +4,18 @@ import android.content.Context
 
 object RootAutoSetup {
     private val safeComponentRegex = Regex("""^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$""")
+    private val safePackageRegex = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+$""")
+    private val safePermRegex = Regex("""^android\.permission\.[A-Z0-9_]+$""")
     private val safeSettingKeyRegex = Regex("""^[a-z0-9_]{3,80}$""")
     private const val PREFS = "smart_now_bar_root_backup"
     private const val KEY_ORIG_MEDIA_LOCK = "orig_media_lock_value"
+
+    suspend fun grantRuntimePermission(packageName: String, permission: String): Result<Unit> {
+        if (!safePackageRegex.matches(packageName) || !safePermRegex.matches(permission)) {
+            return Result.failure(IllegalArgumentException("Invalid package or permission"))
+        }
+        return RootShell.exec("pm grant --user 0 '$packageName' '$permission'").map { }
+    }
 
     suspend fun enableNotificationListener(component: String): Result<Unit> {
         if (!safeComponentRegex.matches(component)) {

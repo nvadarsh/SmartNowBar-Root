@@ -61,7 +61,7 @@ jobs:
             gh release upload latest out_apks/*.apk --clobber
           else
             gh release create latest out_apks/*.apk \
-              --title "Smart Now Bar Root v3.2.1 (Latest)" \
+              --title "Smart Now Bar Root v4.1 (Latest)" \
               --notes "Swipeable themed tabs, Recent Apps row, opaque cards, and persistent su shell for Redmi Note 9 Pro (curtana) — LineageOS 15 / API 35." \
               --latest
           fi

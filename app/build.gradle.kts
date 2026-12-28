@@ -11,8 +11,8 @@ android {
         applicationId = "dev.curtana.smartnowbar"
         minSdk = 35
         targetSdk = 35
-        versionCode = 6
-        versionName = "3.2.1-root"
+        versionCode = 8
+        versionName = "4.1.0-root"
     }
 
     buildTypes {

@@ -1,8 +1,8 @@
 package dev.curtana.smartnowbar.ui
 
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.CornerPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -12,6 +12,8 @@ import android.graphics.drawable.Drawable
 /**
  * Pure Canvas vector drawables so icons stay razor sharp across densities with zero
  * missing emoji boxes or dated system media icons.
+ * Media transport glyphs (PLAY / PAUSE / PREV / NEXT) share an identical optical height
+ * (~0.60 * size) with YouTube Music-style rounded corners so Play/Pause never jumps.
  */
 object ThemeIcons {
 
@@ -45,21 +47,17 @@ object ThemeIcons {
 
             when (kind) {
                 Kind.EARBUDS -> {
-                    // Left & right sleek wireless earbuds silhouettes
                     val r = s * 0.145f
-                    // Left bud head + stem
                     canvas.drawCircle(cx - s * 0.21f, cy - s * 0.10f, r, paint)
                     canvas.drawRoundRect(
                         RectF(cx - s * 0.20f, cy - s * 0.08f, cx - s * 0.11f, cy + s * 0.28f),
                         s * 0.045f, s * 0.045f, paint
                     )
-                    // Right bud head + stem
                     canvas.drawCircle(cx + s * 0.21f, cy - s * 0.10f, r, paint)
                     canvas.drawRoundRect(
                         RectF(cx + s * 0.11f, cy - s * 0.08f, cx + s * 0.20f, cy + s * 0.28f),
                         s * 0.045f, s * 0.045f, paint
                     )
-                    // Tiny subtle wireless wave arc between them
                     val stroke = Paint(paint).apply {
                         style = Paint.Style.STROKE
                         strokeWidth = s * 0.06f
@@ -132,51 +130,68 @@ object ThemeIcons {
                 }
 
                 Kind.PLAY -> {
+                    // Optically centered YT Music-style rounded play triangle (height 0.60s)
+                    val triPaint = Paint(paint).apply {
+                        pathEffect = CornerPathEffect(s * 0.055f)
+                    }
                     val path = Path().apply {
-                        moveTo(cx - s * 0.18f, cy - s * 0.28f)
-                        lineTo(cx + s * 0.28f, cy)
-                        lineTo(cx - s * 0.18f, cy + s * 0.28f)
+                        moveTo(cx - s * 0.19f, cy - s * 0.32f)
+                        lineTo(cx + s * 0.30f, cy)
+                        lineTo(cx - s * 0.19f, cy + s * 0.32f)
                         close()
                     }
-                    canvas.drawPath(path, paint)
+                    canvas.drawPath(path, triPaint)
                 }
 
                 Kind.PAUSE -> {
+                    // Matching bold rounded pause bars (height 0.58s, centered)
+                    val halfH = s * 0.29f
+                    val r = s * 0.045f
                     canvas.drawRoundRect(
-                        RectF(cx - s * 0.22f, cy - s * 0.26f, cx - s * 0.06f, cy + s * 0.26f),
-                        s * 0.045f, s * 0.045f, paint
+                        RectF(cx - s * 0.22f, cy - halfH, cx - s * 0.06f, cy + halfH),
+                        r, r, paint
                     )
                     canvas.drawRoundRect(
-                        RectF(cx + s * 0.06f, cy - s * 0.26f, cx + s * 0.22f, cy + s * 0.26f),
-                        s * 0.045f, s * 0.045f, paint
+                        RectF(cx + s * 0.06f, cy - halfH, cx + s * 0.22f, cy + halfH),
+                        r, r, paint
                     )
                 }
 
                 Kind.NEXT -> {
+                    // Uniform height (0.58s) rounded skip-next triangle + crisp vertical bar
+                    val halfH = s * 0.29f
+                    val triPaint = Paint(paint).apply {
+                        pathEffect = CornerPathEffect(s * 0.04f)
+                    }
                     val tri = Path().apply {
-                        moveTo(cx - s * 0.26f, cy - s * 0.24f)
-                        lineTo(cx + s * 0.10f, cy)
-                        lineTo(cx - s * 0.26f, cy + s * 0.24f)
+                        moveTo(cx - s * 0.28f, cy - halfH)
+                        lineTo(cx + s * 0.14f, cy)
+                        lineTo(cx - s * 0.28f, cy + halfH)
                         close()
                     }
-                    canvas.drawPath(tri, paint)
+                    canvas.drawPath(tri, triPaint)
                     canvas.drawRoundRect(
-                        RectF(cx + s * 0.14f, cy - s * 0.24f, cx + s * 0.24f, cy + s * 0.24f),
-                        s * 0.035f, s * 0.035f, paint
+                        RectF(cx + s * 0.15f, cy - halfH, cx + s * 0.25f, cy + halfH),
+                        s * 0.04f, s * 0.04f, paint
                     )
                 }
 
                 Kind.PREV -> {
+                    // Uniform height (0.58s) crisp vertical bar + rounded skip-prev triangle
+                    val halfH = s * 0.29f
+                    val triPaint = Paint(paint).apply {
+                        pathEffect = CornerPathEffect(s * 0.04f)
+                    }
                     val tri = Path().apply {
-                        moveTo(cx + s * 0.26f, cy - s * 0.24f)
-                        lineTo(cx - s * 0.10f, cy)
-                        lineTo(cx + s * 0.26f, cy + s * 0.24f)
+                        moveTo(cx + s * 0.28f, cy - halfH)
+                        lineTo(cx - s * 0.14f, cy)
+                        lineTo(cx + s * 0.28f, cy + halfH)
                         close()
                     }
-                    canvas.drawPath(tri, paint)
+                    canvas.drawPath(tri, triPaint)
                     canvas.drawRoundRect(
-                        RectF(cx - s * 0.24f, cy - s * 0.24f, cx - s * 0.14f, cy + s * 0.24f),
-                        s * 0.035f, s * 0.035f, paint
+                        RectF(cx - s * 0.25f, cy - halfH, cx - s * 0.15f, cy + halfH),
+                        s * 0.04f, s * 0.04f, paint
                     )
                 }
             }

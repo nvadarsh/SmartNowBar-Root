@@ -8,6 +8,7 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -34,6 +35,10 @@ import dev.curtana.smartnowbar.core.SmartNowBarEngine
 import dev.curtana.smartnowbar.core.SmartNowBarRuntime
 import dev.curtana.smartnowbar.core.SmartNowBarState
 import dev.curtana.smartnowbar.core.SystemEventKind
+import dev.curtana.smartnowbar.root.RootRecentAppsReader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -230,7 +235,7 @@ class SmartNowBarView(
         }
         val bgBase = parseColorSafe(config.bgColorHex, "#0F141F")
         val pillTop = blendColors(bgBase, accent, 0.16f)
-        val pillHeight = if (isLockScreen) dp(42) else dp(config.compactHeightDp.coerceIn(20, 36))
+        val pillHeight = if (isLockScreen) dp(44) else dp(config.compactHeightDp.coerceIn(22, 40))
 
         elevation = if (isLockScreen) dp(8).toFloat() else 0f
         background = gradientBg(
@@ -248,28 +253,38 @@ class SmartNowBarView(
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(if (isLockScreen) 14 else 7), 0, dp(if (isLockScreen) 14 else 9), 0)
+            setPadding(dp(if (isLockScreen) 14 else 8), 0, dp(if (isLockScreen) 14 else 10), 0)
             layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, pillHeight)
             setOnTouchListener { v, ev ->
+                val swipeTrigger = maxOf(dp(16).toFloat(), touchSlop * 1.15f)
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         startX = ev.rawX
                         consumedSwipe = false
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = ev.rawX - startX
-                        if (tabs.size > 1 && abs(dx) > touchSlop * 2f && !consumedSwipe) {
+                        if (tabs.size > 1 && abs(dx) > swipeTrigger && !consumedSwipe) {
                             consumedSwipe = true
                             onCompactSwipe?.invoke(if (dx < 0) 1 else -1)
                         }
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!consumedSwipe) {
+                        val dx = ev.rawX - startX
+                        if (!consumedSwipe && tabs.size > 1 && abs(dx) > swipeTrigger) {
+                            consumedSwipe = true
+                            onCompactSwipe?.invoke(if (dx < 0) 1 else -1)
+                        } else if (!consumedSwipe) {
                             v.performClick()
                             onCompactTap?.invoke()
                         }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        consumedSwipe = false
                         true
                     }
                     else -> false
@@ -319,7 +334,7 @@ class SmartNowBarView(
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         background = solidBg(Color.TRANSPARENT, 6)
                         clipToOutline = true
-                        layoutParams = LinearLayout.LayoutParams(dp(if (isLockScreen) 20 else 16), dp(if (isLockScreen) 20 else 16)).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(if (isLockScreen) 20 else 18), dp(if (isLockScreen) 20 else 18)).apply {
                             if (!(slot is CompactSlot.CurrentApp && config.compactIconOnlyIdle)) marginEnd = dp(5)
                         }
                     })
@@ -369,7 +384,7 @@ class SmartNowBarView(
 
         row.addView(TextView(context).apply {
             text = labelText
-            textSize = if (isLockScreen) 13f else 11f
+            textSize = if (isLockScreen) 12.5f else 11.5f
             setTextColor(Color.parseColor("#F8FAFC"))
             setTypeface(typeface, Typeface.BOLD)
             isSingleLine = true
@@ -687,7 +702,7 @@ class SmartNowBarView(
         lyricText: String?,
         artwork: Bitmap?,
         config: NowBarConfig
-    ): FrameLayout = FrameLayout(context).apply {
+    ): BackdropFrameLayout = BackdropFrameLayout(context).apply {
         val pal = PaletteExtractor.extractForMedia(
             "${media.packageName}:${media.title}:${artwork?.generationId ?: 0}",
             artwork
@@ -695,21 +710,19 @@ class SmartNowBarView(
         val accent = pal.accentColor
 
         if (config.enableArtBlur && artwork != null && !artwork.isRecycled) {
-            addView(ImageView(context).apply {
-                setImageBitmap(artwork)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                alpha = 0.28f
-                setRenderEffect(RenderEffect.createBlurEffect(28f, 28f, Shader.TileMode.CLAMP))
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-            })
-            // Dark scrim guarantees song text stays 100% readable
-            addView(View(context).apply {
+            // Added as backdrops so their height tracks content EXACTLY (never stretches full-screen!)
+            addBackdropView(View(context).apply {
                 background = gradientBg(
                     Color.parseColor("#880B0D14"),
                     Color.parseColor("#CC0A0C12"),
                     0
                 )
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            })
+            addBackdropView(ImageView(context).apply {
+                setImageBitmap(artwork)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                alpha = 0.30f
+                setRenderEffect(RenderEffect.createBlurEffect(28f, 28f, Shader.TileMode.CLAMP))
             })
         }
 
@@ -857,32 +870,63 @@ class SmartNowBarView(
         seekRow.addView(durTv)
         col.addView(seekRow)
 
-        // Modern rounded transport buttons
+        // Fixed-size YouTube Music-style transport row (48dp Prev | 56dp solid white Play/Pause | 48dp Next)
+        // Every button locks its exact outer box & 30dp inner icon box so toggling Play/Pause never shifts.
         val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(60)).apply {
                 topMargin = dp(4)
             }
         }
-        controls.addView(mediaBtn(ThemeIcons.Kind.PREV, Color.parseColor("#33FFFFFF"), Color.WHITE, 38, media.canSkipPrevious) {
-            onInteraction?.invoke()
-            SmartNowBarRuntime.mediaBridge?.skipPrevious()
-        })
-        controls.addView(mediaBtn(
-            if (media.isPlaying) ThemeIcons.Kind.PAUSE else ThemeIcons.Kind.PLAY,
-            accent,
-            Color.parseColor("#0A0D14"),
-            46,
-            true
-        ) {
-            onInteraction?.invoke()
-            SmartNowBarRuntime.mediaBridge?.togglePlayPause()
-        })
-        controls.addView(mediaBtn(ThemeIcons.Kind.NEXT, Color.parseColor("#33FFFFFF"), Color.WHITE, 38, media.canSkipNext) {
-            onInteraction?.invoke()
-            SmartNowBarRuntime.mediaBridge?.skipNext()
-        })
+        controls.addView(
+            mediaBtn(
+                kind = ThemeIcons.Kind.PREV,
+                desc = "Previous",
+                bg = null,
+                rippleColor = Color.parseColor("#38FFFFFF"),
+                tint = Color.WHITE,
+                boxDp = 48,
+                iconDp = 30,
+                enabled = media.canSkipPrevious,
+                marginSideDp = 16
+            ) {
+                onInteraction?.invoke()
+                SmartNowBarRuntime.mediaBridge?.skipPrevious()
+            }
+        )
+        controls.addView(
+            mediaBtn(
+                kind = if (media.isPlaying) ThemeIcons.Kind.PAUSE else ThemeIcons.Kind.PLAY,
+                desc = if (media.isPlaying) "Pause" else "Play",
+                bg = Color.WHITE,
+                rippleColor = Color.parseColor("#33000000"),
+                tint = Color.parseColor("#0E1118"),
+                boxDp = 56,
+                iconDp = 30,
+                enabled = true,
+                marginSideDp = 4
+            ) {
+                onInteraction?.invoke()
+                SmartNowBarRuntime.mediaBridge?.togglePlayPause()
+            }
+        )
+        controls.addView(
+            mediaBtn(
+                kind = ThemeIcons.Kind.NEXT,
+                desc = "Next",
+                bg = null,
+                rippleColor = Color.parseColor("#38FFFFFF"),
+                tint = Color.WHITE,
+                boxDp = 48,
+                iconDp = 30,
+                enabled = media.canSkipNext,
+                marginSideDp = 16
+            ) {
+                onInteraction?.invoke()
+                SmartNowBarRuntime.mediaBridge?.skipNext()
+            }
+        )
         col.addView(controls)
 
         addView(col)
@@ -890,22 +934,33 @@ class SmartNowBarView(
 
     private fun mediaBtn(
         kind: ThemeIcons.Kind,
-        bg: Int,
+        desc: String,
+        bg: Int?,
+        rippleColor: Int,
         tint: Int,
-        sizeDp: Int,
+        boxDp: Int,
+        iconDp: Int,
         enabled: Boolean,
+        marginSideDp: Int,
         onClick: () -> Unit
     ): ImageView = ImageView(context).apply {
+        contentDescription = desc
+        scaleType = ImageView.ScaleType.FIT_CENTER
         setImageDrawable(ThemeIcons.icon(kind, tint))
-        val pad = dp(if (sizeDp >= 44) 11 else 9)
+        val pad = dp(((boxDp - iconDp) / 2).coerceAtLeast(0))
         setPadding(pad, pad, pad, pad)
-        background = solidBg(bg, sizeDp)
-        alpha = if (enabled) 1f else 0.42f
-        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
-            marginStart = dp(12)
-            marginEnd = dp(12)
+        val contentDrawable = bg?.let { solidBg(it, boxDp) }
+        val maskDrawable = solidBg(Color.WHITE, boxDp)
+        background = RippleDrawable(ColorStateList.valueOf(rippleColor), contentDrawable, maskDrawable)
+        isClickable = enabled
+        isFocusable = enabled
+        isEnabled = enabled
+        alpha = if (enabled) 1f else 0.38f
+        layoutParams = LinearLayout.LayoutParams(dp(boxDp), dp(boxDp)).apply {
+            marginStart = dp(marginSideDp)
+            marginEnd = dp(marginSideDp)
         }
-        setOnClickListener { onClick() }
+        setOnClickListener { if (enabled) onClick() }
     }
 
     // --- TAB 2: BLUETOOTH (Distinct ocean-blue earbuds + L/R/Case battery bars!) ---
@@ -1389,7 +1444,7 @@ class SmartNowBarView(
         }
 
         val iconWrap = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(42))
         }
         iconWrap.addView(ImageView(context).apply {
             AppInfoCache.getIcon(context, entry.packageName)?.let { setImageDrawable(it) }
@@ -1404,10 +1459,36 @@ class SmartNowBarView(
                 gravity = Gravity.CENTER
                 background = solidBg(accent, 8)
                 layoutParams = LayoutParams(dp(15), dp(15)).apply {
-                    gravity = Gravity.TOP or Gravity.END
+                    gravity = Gravity.TOP or Gravity.START
                 }
             })
         }
+        // Small X badge to force-stop/close ONLY this recent app (keeps main activity tabs X-free)
+        iconWrap.addView(TextView(context).apply {
+            text = "×"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = solidBg(Color.parseColor("#E6EF4444"), 9)
+            layoutParams = LayoutParams(dp(17), dp(17)).apply {
+                gravity = Gravity.TOP or Gravity.END
+            }
+            setOnClickListener {
+                onInteraction?.invoke()
+                val targetPkg = entry.packageName
+                val appLabel = entry.label
+                SmartNowBarRuntime.removeRecentApp(targetPkg)
+                SmartNowBarRuntime.logEvent("Closing $appLabel...")
+                CoroutineScope(Dispatchers.Main.immediate).launch {
+                    val res = RootRecentAppsReader.forceStopApp(targetPkg, context.packageName)
+                    SmartNowBarRuntime.logEvent(
+                        if (res.isSuccess) "Closed $appLabel" else "Removed $appLabel (${res.exceptionOrNull()?.message})"
+                    )
+                }
+            }
+        })
         addView(iconWrap)
 
         addView(TextView(context).apply {
