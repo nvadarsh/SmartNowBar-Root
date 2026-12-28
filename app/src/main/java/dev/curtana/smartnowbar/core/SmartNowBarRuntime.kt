@@ -20,7 +20,10 @@ object SmartNowBarRuntime {
     private const val KEY_LOCK_EXPANDED_DEFAULT = "cfg_lock_expanded_default_v5"
     private const val KEY_LOCK_SHOW_RECENTS = "cfg_lock_show_recents_v5"
     private const val KEY_HIDE_ON_SHADE = "cfg_hide_on_shade_v6"
-    private const val KEY_SHOW_CURRENT_APP = "cfg_show_current_app_v7"
+    private const val KEY_SHOW_CURRENT_APP = "cfg_show_current_app_v9"
+    private const val KEY_PRIORITIZE_CURRENT_APP = "cfg_prioritize_current_app_v9"
+    private const val KEY_SHOW_LYRICS_STRIP = "cfg_show_lyrics_strip_v9"
+    private const val KEY_AUTO_FETCH_LYRICS = "cfg_auto_fetch_lyrics_v9"
     private const val KEY_AUTO_CYCLE_PILL = "cfg_auto_cycle_pill_v7"
     private const val KEY_AUTO_CYCLE_SEC = "cfg_auto_cycle_sec_v7"
     private const val KEY_GAME_MODE_HIDE = "cfg_game_mode_hide_v7"
@@ -91,6 +94,9 @@ object SmartNowBarRuntime {
     @Volatile
     var torchToggle: (() -> Unit)? = null
 
+    @Volatile
+    var triggerBluetoothRefresh: (() -> Unit)? = null
+
     fun logEvent(msg: String) {
         _lastEventLog.value = msg
     }
@@ -121,7 +127,10 @@ object SmartNowBarRuntime {
             lockScreenExpandedByDefault = p.getBoolean(KEY_LOCK_EXPANDED_DEFAULT, false),
             showRecentsOnLockScreen = p.getBoolean(KEY_LOCK_SHOW_RECENTS, false),
             hideWhenShadeOpen = p.getBoolean(KEY_HIDE_ON_SHADE, true),
-            showCurrentAppInPill = p.getBoolean(KEY_SHOW_CURRENT_APP, false),
+            showCurrentAppInPill = p.getBoolean(KEY_SHOW_CURRENT_APP, true),
+            prioritizeCurrentAppInPill = p.getBoolean(KEY_PRIORITIZE_CURRENT_APP, true),
+            showLyricsStrip = p.getBoolean(KEY_SHOW_LYRICS_STRIP, true),
+            autoFetchLyrics = p.getBoolean(KEY_AUTO_FETCH_LYRICS, true),
             autoCycleCompactPill = p.getBoolean(KEY_AUTO_CYCLE_PILL, true),
             autoCycleSeconds = p.getInt(KEY_AUTO_CYCLE_SEC, 4).coerceIn(2, 10),
             gameModeHideDuringPlay = p.getBoolean(KEY_GAME_MODE_HIDE, true),
@@ -168,6 +177,9 @@ object SmartNowBarRuntime {
             .putBoolean(KEY_LOCK_SHOW_RECENTS, updated.showRecentsOnLockScreen)
             .putBoolean(KEY_HIDE_ON_SHADE, updated.hideWhenShadeOpen)
             .putBoolean(KEY_SHOW_CURRENT_APP, updated.showCurrentAppInPill)
+            .putBoolean(KEY_PRIORITIZE_CURRENT_APP, updated.prioritizeCurrentAppInPill)
+            .putBoolean(KEY_SHOW_LYRICS_STRIP, updated.showLyricsStrip)
+            .putBoolean(KEY_AUTO_FETCH_LYRICS, updated.autoFetchLyrics)
             .putBoolean(KEY_AUTO_CYCLE_PILL, updated.autoCycleCompactPill)
             .putInt(KEY_AUTO_CYCLE_SEC, updated.autoCycleSeconds)
             .putBoolean(KEY_GAME_MODE_HIDE, updated.gameModeHideDuringPlay)

@@ -37,6 +37,32 @@ data class LyricLine(
     val timestampMs: Long
 )
 
+data class TimedLyricLine(
+    val timeMs: Long,
+    val text: String
+)
+
+data class SyncedLyricsBundle(
+    val trackKey: String,
+    val lines: List<TimedLyricLine>,
+    val isSynced: Boolean,
+    val source: String
+) {
+    fun findIndexAt(positionMs: Long): Int {
+        if (lines.isEmpty()) return -1
+        if (!isSynced) return 0
+        var active = -1
+        for (i in lines.indices) {
+            if (positionMs >= lines[i].timeMs) {
+                active = i
+            } else {
+                break
+            }
+        }
+        return active
+    }
+}
+
 data class BluetoothSnapshot(
     val deviceName: String,
     val address: String,
@@ -187,7 +213,10 @@ data class NowBarConfig(
     val lockScreenExpandedByDefault: Boolean = false,
     val showRecentsOnLockScreen: Boolean = false,
     val hideWhenShadeOpen: Boolean = true,
-    val showCurrentAppInPill: Boolean = false,
+    val showCurrentAppInPill: Boolean = true,
+    val prioritizeCurrentAppInPill: Boolean = true,
+    val showLyricsStrip: Boolean = true,
+    val autoFetchLyrics: Boolean = true,
     val autoCycleCompactPill: Boolean = true,
     val autoCycleSeconds: Int = 4,
     val gameModeHideDuringPlay: Boolean = true,
@@ -239,6 +268,7 @@ sealed interface CompactSlot {
 data class SmartNowBarState(
     val media: MediaSnapshot? = null,
     val lyric: LyricLine? = null,
+    val syncedLyrics: SyncedLyricsBundle? = null,
     val bluetooth: BluetoothSnapshot? = null,
     val charging: ChargingSnapshot? = null,
     val currentApp: CurrentAppSnapshot? = null,

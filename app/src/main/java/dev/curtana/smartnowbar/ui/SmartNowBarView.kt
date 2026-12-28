@@ -12,6 +12,7 @@ import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.animation.PathInterpolator
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -86,6 +87,13 @@ class SmartNowBarView(
     private var tabChipViews: List<LinearLayout> = emptyList()
     private var dotViews: List<View> = emptyList()
     private var deckCardShell: FrameLayout? = null
+    private var lyricsStripCard: View? = null
+    private var belowLyricTicker: AnimatedLyricTickerView? = null
+    private var belowNextLyricTv: TextView? = null
+    private var belowLyricArt: ImageView? = null
+    private var belowLyricWaveform: WaveformView? = null
+    private var lastBelowTrackKey: String = ""
+    private val smoothEase = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
@@ -158,6 +166,25 @@ class SmartNowBarView(
         bar.visibility = View.GONE
     }
 
+    /** Staggered soft entrance for the below lyrics + thumbnail strip when opening the bar. */
+    fun playOpeningCascade() {
+        val strip = lyricsStripCard ?: return
+        strip.animate().cancel()
+        strip.alpha = 0f
+        strip.translationY = dp(14).toFloat()
+        strip.scaleX = 0.94f
+        strip.scaleY = 0.94f
+        strip.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setStartDelay(90L)
+            .setDuration(380L)
+            .setInterpolator(smoothEase)
+            .start()
+    }
+
     fun updateLiveTicks() {
         val media = lastState?.media ?: return
         val posMs = media.estimatedPositionMs()
@@ -172,6 +199,30 @@ class SmartNowBarView(
         mediaDurationTv?.text = if (media.durationMs > 0L) formatTime(media.durationMs) else "--:--"
         waveformCompact?.setPlaying(media.isPlaying)
         waveformExpanded?.setPlaying(media.isPlaying)
+        belowLyricWaveform?.setPlaying(media.isPlaying)
+        updateBelowLyricText(media, animate = true)
+    }
+
+    private fun updateBelowLyricText(media: MediaSnapshot, animate: Boolean) {
+        val ticker = belowLyricTicker ?: return
+        val nextTv = belowNextLyricTv
+        val state = lastState ?: return
+        val bundle = state.syncedLyrics
+        val liveBroadcast = state.lyric?.text?.takeIf { it.isNotBlank() }
+
+        if (bundle != null && bundle.isSynced && bundle.lines.isNotEmpty()) {
+            val idx = bundle.findIndexAt(media.estimatedPositionMs())
+            val active = if (idx in bundle.lines.indices) bundle.lines[idx].text else (liveBroadcast ?: media.title)
+            val upcoming = if (idx >= 0 && idx + 1 < bundle.lines.size) bundle.lines[idx + 1].text else media.artist.ifBlank { "Now Playing" }
+            ticker.setTextAnimated(active, animate = animate)
+            nextTv?.text = upcoming
+        } else if (liveBroadcast != null) {
+            ticker.setTextAnimated(liveBroadcast, animate = animate)
+            nextTv?.text = media.title + if (media.artist.isNotBlank()) " · ${media.artist}" else ""
+        } else {
+            ticker.setTextAnimated(media.title, animate = animate)
+            nextTv?.text = media.artist.ifBlank { "Playing" }
+        }
     }
 
     fun render(
@@ -200,6 +251,11 @@ class SmartNowBarView(
         tabChipViews = emptyList()
         dotViews = emptyList()
         deckCardShell = null
+        lyricsStripCard = null
+        belowLyricTicker = null
+        belowNextLyricTv = null
+        belowLyricArt = null
+        belowLyricWaveform = null
 
         removeAllViews()
         clipToOutline = true
@@ -566,7 +622,19 @@ class SmartNowBarView(
 
         // 2. SEPARATE "RECENT APPS" CATEGORY CARD DIRECTLY BELOW
         if (recents.isNotEmpty()) {
-            outerCol.addView(buildRecentAppsCard(recents, config, now))
+            outerCol.addView(buildRecentAppsCard(recents, config, now).apply {
+                if (config.showLyricsStrip && state.media != null) {
+                    (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(8)
+                }
+            })
+        }
+
+        // 3. ANIMATED LIVE LYRICS + SONG THUMBNAIL STRIP IN BELOW
+        val playingMedia = state.media
+        if (config.showLyricsStrip && playingMedia != null) {
+            val strip = buildBelowLyricsStrip(playingMedia, artwork, config)
+            lyricsStripCard = strip
+            outerCol.addView(strip)
         }
 
         addView(outerCol)
@@ -1527,6 +1595,141 @@ class SmartNowBarView(
             if (AppInfoCache.launchApp(context, entry.packageName)) {
                 SmartNowBarRuntime.logEvent("Opened ${entry.label}")
                 onAppOpened?.invoke(entry.packageName)
+            }
+        }
+    }
+
+
+    private fun buildBelowLyricsStrip(
+        media: MediaSnapshot,
+        artwork: Bitmap?,
+        config: NowBarConfig
+    ): BackdropFrameLayout {
+        val pal = PaletteExtractor.extractForMedia(
+            "${media.packageName}:${media.title}:${artwork?.generationId ?: 0}",
+            artwork
+        )
+        val accent = pal.accentColor
+        val trackKey = "${media.packageName}|${media.title}|${media.artist}"
+        val trackChanged = trackKey != lastBelowTrackKey
+        lastBelowTrackKey = trackKey
+
+        return BackdropFrameLayout(context).apply {
+            clipToOutline = true
+            elevation = dp(8).toFloat()
+            background = gradientBg(
+                topColor = withAlpha(pal.topColor, 95),
+                bottomColor = withAlpha(pal.bottomColor, 97),
+                radiusDp = config.cornerRadiusDp.coerceIn(14, 24),
+                strokeColor = withAlpha(accent, if (config.enableGlowBorder) 68 else 32),
+                strokeDp = 1
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT
+            )
+
+            if (config.enableArtBlur && artwork != null && !artwork.isRecycled) {
+                addBackdropView(View(context).apply {
+                    background = gradientBg(Color.parseColor("#880A0D14"), Color.parseColor("#CC0A0D14"), 0)
+                })
+                addBackdropView(ImageView(context).apply {
+                    setImageBitmap(artwork)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    alpha = 0.24f
+                    setRenderEffect(RenderEffect.createBlurEffect(26f, 26f, Shader.TileMode.CLAMP))
+                })
+            }
+
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            }
+
+            val thumb = ImageView(context).apply {
+                if (artwork != null && !artwork.isRecycled) setImageBitmap(artwork)
+                else setImageDrawable(AppInfoCache.getIcon(context, media.packageName) ?: ThemeIcons.icon(ThemeIcons.Kind.MUSIC_NOTE, accent))
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = solidBg(Color.parseColor("#22283A"), 12)
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(12) }
+                if (trackChanged) {
+                    alpha = 0.3f
+                    scaleX = 0.88f
+                    scaleY = 0.88f
+                    animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(380L)
+                        .setInterpolator(smoothEase)
+                        .start()
+                }
+            }
+            belowLyricArt = thumb
+            row.addView(thumb)
+
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val tagTv = TextView(context).apply {
+                val bundle = lastState?.syncedLyrics
+                text = when {
+                    bundle?.isSynced == true -> "LIVE LYRICS · ${media.title.uppercase(Locale.ROOT)}"
+                    else -> "NOW PLAYING"
+                }
+                textSize = 9f
+                letterSpacing = 0.08f
+                setTextColor(accent)
+                setTypeface(typeface, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            textCol.addView(tagTv)
+
+            val ticker = AnimatedLyricTickerView(context).apply {
+                setAccentColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) }
+            }
+            belowLyricTicker = ticker
+            textCol.addView(ticker)
+
+            val nextTv = TextView(context).apply {
+                textSize = 11f
+                setTextColor(Color.parseColor("#B5C2D6"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(1), 0, 0)
+            }
+            belowNextLyricTv = nextTv
+            textCol.addView(nextTv)
+
+            row.addView(textCol)
+
+            if (config.showMediaWaveform) {
+                val wf = WaveformView(context).apply {
+                    setBarColor(accent)
+                    setPlaying(media.isPlaying)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(16)).apply { marginStart = dp(10) }
+                }
+                belowLyricWaveform = wf
+                row.addView(wf)
+            }
+
+            addView(row)
+            updateBelowLyricText(media, animate = false)
+
+            setOnClickListener {
+                onInteraction?.invoke()
+                SmartNowBarRuntime.mediaBridge?.openMediaApp()
+                onAppOpened?.invoke(media.packageName)
             }
         }
     }

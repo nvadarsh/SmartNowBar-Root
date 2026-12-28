@@ -15,9 +15,13 @@ class SmartNowBarEngine {
 
     fun updateMedia(media: MediaSnapshot?) = _state.update { it.copy(media = media) }
     fun updateLyric(lyric: LyricLine?) = _state.update { it.copy(lyric = lyric) }
+    fun updateSyncedLyrics(bundle: SyncedLyricsBundle?) = _state.update { it.copy(syncedLyrics = bundle) }
     fun updateBluetooth(bt: BluetoothSnapshot?) = _state.update { it.copy(bluetooth = bt) }
     fun updateCharging(charging: ChargingSnapshot?) = _state.update { it.copy(charging = charging) }
-    fun updateCurrentApp(app: CurrentAppSnapshot?) = _state.update { it.copy(currentApp = app) }
+    fun updateCurrentApp(app: CurrentAppSnapshot?) = _state.update { prev ->
+        if (prev.currentApp?.packageName == app?.packageName) prev
+        else prev.copy(currentApp = app, selectedTabId = null)
+    }
     fun updateRecentApps(apps: List<RecentAppEntry>) = _state.update { it.copy(recentApps = apps) }
     fun updateUnreadCounts(counts: Map<String, Int>) = _state.update { it.copy(unreadCounts = counts) }
     fun updateActivities(cards: List<ActivityCard>) = _state.update { it.copy(activities = cards) }
@@ -63,6 +67,14 @@ class SmartNowBarEngine {
             tabs.add(NowBarTab.Activity(it))
         }
 
+        // Foreground app tab takes priority over background media/BT/charging when enabled,
+        // EXCEPT when the user is viewing the media player itself (then Music + Lyrics wins).
+        val fgApp = snapshot.currentApp?.takeIf { it.packageName !in cfg.blacklistedPackages }
+        val fgIsMediaApp = fgApp != null && fgApp.packageName == snapshot.media?.packageName
+        if (cfg.showCurrentAppInPill && cfg.prioritizeCurrentAppInPill && fgApp != null && !fgIsMediaApp) {
+            tabs.add(NowBarTab.CurrentApp(fgApp))
+        }
+
         // Music tab
         snapshot.media?.let { media ->
             tabs.add(NowBarTab.Media(media, snapshot.lyric?.takeIf { it.text.isNotBlank() }))
@@ -90,10 +102,8 @@ class SmartNowBarEngine {
             .forEach { tabs.add(NowBarTab.Activity(it)) }
 
         // Current app fallback tab if nothing else is active
-        if (tabs.isEmpty() && cfg.showCurrentAppInPill) {
-            snapshot.currentApp?.takeIf { it.packageName !in cfg.blacklistedPackages }?.let { app ->
-                tabs.add(NowBarTab.CurrentApp(app))
-            }
+        if (tabs.isEmpty() && cfg.showCurrentAppInPill && fgApp != null) {
+            tabs.add(NowBarTab.CurrentApp(fgApp))
         }
 
         return tabs

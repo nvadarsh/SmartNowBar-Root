@@ -14,7 +14,14 @@ object RootAutoSetup {
         if (!safePackageRegex.matches(packageName) || !safePermRegex.matches(permission)) {
             return Result.failure(IllegalArgumentException("Invalid package or permission"))
         }
-        return RootShell.exec("pm grant --user 0 '$packageName' '$permission'").map { }
+        val first = RootShell.exec("pm grant --user 0 '$packageName' '$permission'")
+        if (first.isSuccess) return first.map { }
+        return RootShell.exec("pm grant '$packageName' '$permission'").map { }
+    }
+
+    suspend fun inspectPermissionFlags(packageName: String, permission: String): String {
+        if (!safePackageRegex.matches(packageName) || !safePermRegex.matches(permission)) return "invalid"
+        return RootShell.exec("dumpsys package '$packageName' | grep -m1 '$permission'").getOrDefault("unavailable")
     }
 
     suspend fun enableNotificationListener(component: String): Result<Unit> {

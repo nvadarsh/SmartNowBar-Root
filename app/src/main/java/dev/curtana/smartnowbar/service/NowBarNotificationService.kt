@@ -31,6 +31,8 @@ import dev.curtana.smartnowbar.core.AppInfoCache
 import dev.curtana.smartnowbar.core.BluetoothSnapshot
 import dev.curtana.smartnowbar.core.BroadcastLyricSource
 import dev.curtana.smartnowbar.core.ChargingMonitor
+import dev.curtana.smartnowbar.core.LrclibLyricsFetcher
+import dev.curtana.smartnowbar.core.LyricLine
 import dev.curtana.smartnowbar.core.MediaControlBridge
 import dev.curtana.smartnowbar.core.MediaSnapshot
 import dev.curtana.smartnowbar.core.NotificationPeek
@@ -83,6 +85,10 @@ class NowBarNotificationService : NotificationListenerService() {
     private var btPollJob: Job? = null
     private var memPollJob: Job? = null
     private var transientJob: Job? = null
+    private var lyricFetchJob: Job? = null
+    private var lyricSyncJob: Job? = null
+    private var lastLyricTrackKey: String = ""
+    private var lastBroadcastLyricMs: Long = 0L
 
     private var cameraManager: CameraManager? = null
     private var torchCameraId: String? = null
@@ -120,6 +126,8 @@ class NowBarNotificationService : NotificationListenerService() {
             activeMediaPackage = null
             SmartNowBarRuntime.engine.updateMedia(null)
             SmartNowBarRuntime.engine.updateLyric(null)
+            SmartNowBarRuntime.engine.updateSyncedLyrics(null)
+            lastLyricTrackKey = ""
             SmartNowBarRuntime.setArtwork(null)
         }
     }
@@ -131,6 +139,7 @@ class NowBarNotificationService : NotificationListenerService() {
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> handleBluetoothEvent(intent, connected = false)
                 ACTION_BT_BATTERY_LEVEL -> handleBluetoothBattery(intent)
                 ACTION_LYRIC_BRIDGE -> lyricSource.fromIntent(intent)?.let {
+                    lastBroadcastLyricMs = System.currentTimeMillis()
                     SmartNowBarRuntime.engine.updateLyric(it)
                 }
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> handleRingerChanged(intent)
@@ -254,7 +263,13 @@ class NowBarNotificationService : NotificationListenerService() {
             }
         }
 
+        SmartNowBarRuntime.triggerBluetoothRefresh = {
+            if (SmartNowBarRuntime.config.value.useRootBtDumpsys && SmartNowBarRuntime.rootGranted.value == true) {
+                refreshBluetoothViaDumpsys()
+            }
+        }
         startTransientExpiryLoop()
+        startLyricSyncLoop()
     }
 
     private fun setupTorchMonitor() {
@@ -286,6 +301,58 @@ class NowBarNotificationService : NotificationListenerService() {
                     SmartNowBarRuntime.engine.clearExpiredTransients()
                 }
                 delay(500L)
+            }
+        }
+    }
+
+    private fun startLyricSyncLoop() {
+        lyricSyncJob?.cancel()
+        lyricSyncJob = serviceScope.launch {
+            while (isActive) {
+                val cfg = SmartNowBarRuntime.config.value
+                val state = SmartNowBarRuntime.engine.state.value
+                val media = state.media
+                val bundle = state.syncedLyrics
+                val broadcastActive = (System.currentTimeMillis() - lastBroadcastLyricMs) < 10_000L
+
+                if (cfg.autoFetchLyrics && media != null && media.isPlaying && bundle != null && bundle.isSynced && !broadcastActive) {
+                    val idx = bundle.findIndexAt(media.estimatedPositionMs())
+                    val text = if (idx in bundle.lines.indices) bundle.lines[idx].text else ""
+                    val prevText = state.lyric?.text.orEmpty()
+                    if (text != prevText) {
+                        SmartNowBarRuntime.engine.updateLyric(
+                            if (text.isNotBlank()) LyricLine(text, media.packageName, System.currentTimeMillis()) else null
+                        )
+                    }
+                    delay(400L)
+                } else {
+                    delay(900L)
+                }
+            }
+        }
+    }
+
+    private fun requestLyricsIfNeeded(pkg: String, title: String, artist: String, durationMs: Long) {
+        if (!SmartNowBarRuntime.config.value.autoFetchLyrics || title.isBlank()) {
+            SmartNowBarRuntime.engine.updateSyncedLyrics(null)
+            return
+        }
+        val trackKey = LrclibLyricsFetcher.buildTrackKey(pkg, title, artist, durationMs)
+        if (trackKey == lastLyricTrackKey) return
+        lastLyricTrackKey = trackKey
+
+        lyricFetchJob?.cancel()
+        SmartNowBarRuntime.engine.updateSyncedLyrics(null)
+        if ((System.currentTimeMillis() - lastBroadcastLyricMs) >= 10_000L) {
+            SmartNowBarRuntime.engine.updateLyric(null)
+        }
+        lyricFetchJob = serviceScope.launch {
+            val bundle = LrclibLyricsFetcher.fetchForTrack(trackKey, title, artist, durationMs)
+            if (trackKey == lastLyricTrackKey) {
+                SmartNowBarRuntime.engine.updateSyncedLyrics(bundle)
+                if (bundle != null && bundle.isSynced) {
+                    SmartNowBarRuntime.logEvent("Lyrics synced (${bundle.lines.size} lines): $title")
+                }
             }
         }
     }
@@ -542,6 +609,8 @@ class NowBarNotificationService : NotificationListenerService() {
         } else {
             SmartNowBarRuntime.engine.updateMedia(null)
             SmartNowBarRuntime.engine.updateLyric(null)
+            SmartNowBarRuntime.engine.updateSyncedLyrics(null)
+            lastLyricTrackKey = ""
             SmartNowBarRuntime.setArtwork(null)
         }
     }
@@ -591,6 +660,8 @@ class NowBarNotificationService : NotificationListenerService() {
                 hasArtwork = scaledArt != null
             )
         )
+        val durMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+        requestLyricsIfNeeded(controller.packageName, title, artist, durMs)
     }
 
     private fun downscaleBitmap(src: Bitmap): Bitmap {
@@ -758,6 +829,8 @@ class NowBarNotificationService : NotificationListenerService() {
 
     private fun cleanup() {
         transientJob?.cancel()
+        lyricFetchJob?.cancel()
+        lyricSyncJob?.cancel()
         sysfsJob?.cancel()
         btPollJob?.cancel()
         memPollJob?.cancel()
@@ -779,6 +852,7 @@ class NowBarNotificationService : NotificationListenerService() {
         }
         SmartNowBarRuntime.mediaBridge = null
         SmartNowBarRuntime.torchToggle = null
+        SmartNowBarRuntime.triggerBluetoothRefresh = null
         RootShell.close()
     }
 }
