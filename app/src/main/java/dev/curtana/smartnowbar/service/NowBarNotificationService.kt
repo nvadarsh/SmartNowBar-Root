@@ -316,8 +316,8 @@ class NowBarNotificationService : NotificationListenerService() {
 
         val meta = controller.metadata
         val state = controller.playbackState
-        val title = meta?.getCharSequence(MediaMetadata.METADATA_KEY_TITLE)?.toString()?.trim().orEmpty()
-        val artist = meta?.getCharSequence(MediaMetadata.METADATA_KEY_ARTIST)?.toString()?.trim().orEmpty()
+        val title = meta?.getText(MediaMetadata.METADATA_KEY_TITLE)?.toString()?.trim().orEmpty()
+        val artist = meta?.getText(MediaMetadata.METADATA_KEY_ARTIST)?.toString()?.trim().orEmpty()
         if (title.isEmpty() && artist.isEmpty()) {
             SmartNowBarRuntime.engine.updateMedia(null)
             SmartNowBarRuntime.setArtwork(null)
