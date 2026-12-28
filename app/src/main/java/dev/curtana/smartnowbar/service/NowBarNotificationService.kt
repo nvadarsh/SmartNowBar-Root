@@ -3,6 +3,7 @@ package dev.curtana.smartnowbar.service
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
+import android.app.NotificationManager
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
@@ -12,25 +13,32 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.content.ContextCompat
 import dev.curtana.smartnowbar.core.ActivityCard
+import dev.curtana.smartnowbar.core.AppInfoCache
 import dev.curtana.smartnowbar.core.BluetoothSnapshot
 import dev.curtana.smartnowbar.core.BroadcastLyricSource
-import dev.curtana.smartnowbar.core.CardActionDispatcher
-import dev.curtana.smartnowbar.core.CardDismissAction
 import dev.curtana.smartnowbar.core.ChargingMonitor
+import dev.curtana.smartnowbar.core.MediaControlBridge
 import dev.curtana.smartnowbar.core.MediaSnapshot
+import dev.curtana.smartnowbar.core.NotificationPeek
 import dev.curtana.smartnowbar.core.SmartNowBarRuntime
+import dev.curtana.smartnowbar.core.SystemEventKind
 import dev.curtana.smartnowbar.root.BluetoothDumpsysParser
 import dev.curtana.smartnowbar.root.CurtanaSysfsReader
+import dev.curtana.smartnowbar.root.RootRecentAppsReader
 import dev.curtana.smartnowbar.root.RootShell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +50,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Locale
 import kotlin.math.max
 
 class NowBarNotificationService : NotificationListenerService() {
@@ -54,7 +61,8 @@ class NowBarNotificationService : NotificationListenerService() {
         const val MAX_ARTWORK_PX = 256
         const val SYSFS_POLL_MS = 1_500L
         const val BT_DUMPSYS_POLL_MS = 20_000L
-        val CANCEL_KEYWORDS = listOf("cancel", "stop", "end")
+        const val MEM_POLL_MS = 12_000L
+        const val PEEK_DURATION_MS = 4_200L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -72,6 +80,23 @@ class NowBarNotificationService : NotificationListenerService() {
 
     private var sysfsJob: Job? = null
     private var btPollJob: Job? = null
+    private var memPollJob: Job? = null
+    private var transientJob: Job? = null
+
+    private var cameraManager: CameraManager? = null
+    private var torchCameraId: String? = null
+    private var torchCallbackRegistered = false
+    private var initialRingerSkipped = false
+    private var initialDndSkipped = false
+    private val seenNotifKeys = HashSet<String>()
+
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId == torchCameraId) {
+                SmartNowBarRuntime.engine.updateTorch(enabled)
+            }
+        }
+    }
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
         bindPrimaryMediaController(controllers.orEmpty())
@@ -107,6 +132,35 @@ class NowBarNotificationService : NotificationListenerService() {
                 ACTION_LYRIC_BRIDGE -> lyricSource.fromIntent(intent)?.let {
                     SmartNowBarRuntime.engine.updateLyric(it)
                 }
+                AudioManager.RINGER_MODE_CHANGED_ACTION -> handleRingerChanged(intent)
+                NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> handleDndChanged()
+                Intent.ACTION_POWER_CONNECTED -> {
+                    isPlugged = true
+                    SmartNowBarRuntime.emitSystemEvent(
+                        SystemEventKind.CHARGING,
+                        "Charging Connected",
+                        accentHex = "#4ADE80",
+                        durationMs = 3_200L
+                    )
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    isPlugged = false
+                    SmartNowBarRuntime.emitSystemEvent(
+                        SystemEventKind.CHARGING,
+                        "Charger Unplugged",
+                        accentHex = "#94A3B8",
+                        durationMs = 2_400L
+                    )
+                }
+                Intent.ACTION_BATTERY_LOW -> {
+                    val pct = SmartNowBarRuntime.engine.state.value.charging?.percent
+                    SmartNowBarRuntime.emitSystemEvent(
+                        SystemEventKind.LOW_BATTERY,
+                        if (pct != null) "Low Battery · $pct%" else "Low Battery",
+                        accentHex = "#FF6B6B",
+                        durationMs = 4_500L
+                    )
+                }
             }
         }
     }
@@ -119,9 +173,7 @@ class NowBarNotificationService : NotificationListenerService() {
         val initialCalibration = SmartNowBarRuntime.loadCalibration(this)
         chargingMonitor = ChargingMonitor(this) { snapshot ->
             isPlugged = snapshot.isPlugged
-            if (!SmartNowBarRuntime.config.value.useRootSysfs || SmartNowBarRuntime.rootGranted.value != true) {
-                SmartNowBarRuntime.engine.updateCharging(snapshot)
-            } else if (!snapshot.isPlugged) {
+            if (!SmartNowBarRuntime.config.value.useRootSysfs || SmartNowBarRuntime.rootGranted.value != true || !snapshot.isPlugged) {
                 SmartNowBarRuntime.engine.updateCharging(snapshot)
             }
         }.apply {
@@ -129,9 +181,62 @@ class NowBarNotificationService : NotificationListenerService() {
             start()
         }
 
+        SmartNowBarRuntime.mediaBridge = object : MediaControlBridge {
+            override fun skipPrevious() {
+                val ctrl = activeController ?: findFallbackController() ?: return
+                ctrl.transportControls.skipToPrevious()
+                SmartNowBarRuntime.logEvent("Media: Previous track")
+            }
+
+            override fun togglePlayPause() {
+                val ctrl = activeController ?: findFallbackController() ?: return
+                val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
+                if (playing) {
+                    ctrl.transportControls.pause()
+                    SmartNowBarRuntime.logEvent("Media: Paused")
+                } else {
+                    ctrl.transportControls.play()
+                    SmartNowBarRuntime.logEvent("Media: Playing")
+                }
+            }
+
+            override fun skipNext() {
+                val ctrl = activeController ?: findFallbackController() ?: return
+                ctrl.transportControls.skipToNext()
+                SmartNowBarRuntime.logEvent("Media: Skipped next track")
+            }
+
+            override fun seekTo(positionMs: Long) {
+                val ctrl = activeController ?: findFallbackController() ?: return
+                ctrl.transportControls.seekTo(positionMs.coerceAtLeast(0L))
+            }
+
+            override fun openMediaApp() {
+                val ctrl = activeController ?: findFallbackController()
+                val pkg = ctrl?.packageName ?: SmartNowBarRuntime.engine.state.value.media?.packageName ?: return
+                SmartNowBarRuntime.openPendingIntentOrApp(this@NowBarNotificationService, ctrl?.sessionActivity, pkg)
+            }
+        }
+
+        setupTorchMonitor()
+        registerSystemReceivers()
+        attachMediaSessions()
+        seedConnectedBluetoothFallback()
+
+        // Seed existing notifications so they do not burst peek popups on bind.
+        runCatching { activeNotifications }.getOrNull().orEmpty().forEach { seenNotifKeys.add(it.key) }
+        refreshNotifications()
+        mainHandler.postDelayed({ refreshNotifications() }, 1_500L)
+
         serviceScope.launch {
             val hasRoot = RootShell.hasRoot()
             SmartNowBarRuntime.setRootGranted(hasRoot)
+            if (hasRoot) {
+                val seeded = RootRecentAppsReader.queryRecentTaskPackages(maxItems = 16)
+                if (seeded.isNotEmpty()) {
+                    SmartNowBarRuntime.seedRecentPackages(this@NowBarNotificationService, seeded)
+                }
+            }
             startAdaptiveRootLoops()
         }
 
@@ -145,20 +250,43 @@ class NowBarNotificationService : NotificationListenerService() {
             }
         }
 
-        SmartNowBarRuntime.dispatcher = CardActionDispatcher(
-            cancelNotification = { key -> cancelNotification(key) },
-            stopMediaSession = { pkg -> stopMediaForPackage(pkg) },
-            hideLocalCard = { id -> SmartNowBarRuntime.engine.hideLocalCard(id) }
-        )
+        startTransientExpiryLoop()
+    }
 
-        registerSystemReceivers()
-        attachMediaSessions()
-        seedConnectedBluetoothFallback()
-        refreshNotifications()
+    private fun setupTorchMonitor() {
+        runCatching {
+            val cm = getSystemService(CameraManager::class.java) ?: return
+            cameraManager = cm
+            torchCameraId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            val camId = torchCameraId ?: return
+            cm.registerTorchCallback(torchCallback, mainHandler)
+            torchCallbackRegistered = true
+            SmartNowBarRuntime.torchToggle = {
+                runCatching {
+                    val next = !SmartNowBarRuntime.engine.state.value.torchOn
+                    cm.setTorchMode(camId, next)
+                    SmartNowBarRuntime.logEvent(if (next) "Torch ON" else "Torch OFF")
+                }
+            }
+        }
+    }
+
+    private fun startTransientExpiryLoop() {
+        transientJob?.cancel()
+        transientJob = serviceScope.launch {
+            while (isActive) {
+                val s = SmartNowBarRuntime.engine.state.value
+                if (s.activePeek != null || s.systemEvent != null) {
+                    SmartNowBarRuntime.engine.clearExpiredTransients()
+                }
+                delay(500L)
+            }
+        }
     }
 
     private fun startAdaptiveRootLoops() {
-        // Sysfs charging loop: active ONLY when screen is on, plugged in, and root enabled.
         sysfsJob?.cancel()
         sysfsJob = serviceScope.launch {
             combine(
@@ -169,7 +297,7 @@ class NowBarNotificationService : NotificationListenerService() {
                 .collectLatest { (useSysfs, screenOn, hasRoot) ->
                     if (!useSysfs || !hasRoot) {
                         SmartNowBarRuntime.setLastSysfsNote(
-                            if (!hasRoot) "Root unavailable (using BatteryManager)" else "Sysfs polling disabled"
+                            if (!hasRoot) "Root unavailable (BatteryManager)" else "Sysfs polling disabled"
                         )
                         return@collectLatest
                     }
@@ -184,7 +312,7 @@ class NowBarNotificationService : NotificationListenerService() {
                                     SmartNowBarRuntime.engine.updateCharging(details.snapshot)
                                     SmartNowBarRuntime.setLastSysfsNote(
                                         String.format(
-                                            Locale.US,
+                                            java.util.Locale.US,
                                             "usb=%s (%.2fV) · raw=%d",
                                             details.snapshot.usbType ?: "n/a",
                                             details.chargerVoltageV,
@@ -204,7 +332,6 @@ class NowBarNotificationService : NotificationListenerService() {
                 }
         }
 
-        // Bluetooth dumpsys fallback: runs slowly only while screen is on.
         btPollJob?.cancel()
         btPollJob = serviceScope.launch {
             combine(
@@ -219,6 +346,26 @@ class NowBarNotificationService : NotificationListenerService() {
                             refreshBluetoothViaDumpsys()
                         }
                         delay(BT_DUMPSYS_POLL_MS)
+                    }
+                }
+        }
+
+        memPollJob?.cancel()
+        memPollJob = serviceScope.launch {
+            combine(
+                SmartNowBarRuntime.config,
+                SmartNowBarRuntime.screenOn,
+                SmartNowBarRuntime.rootGranted
+            ) { cfg, screen, root -> Triple(cfg.useRootMemoryStats && cfg.showRecentAppsRow && cfg.showAppStatusAndMemory, screen, root == true) }
+                .collectLatest { (enabled, screenOn, hasRoot) ->
+                    if (!enabled || !hasRoot || !screenOn) return@collectLatest
+                    while (isActive) {
+                        val targets = SmartNowBarRuntime.recentPackageNames().toSet()
+                        if (targets.isNotEmpty()) {
+                            val mem = RootRecentAppsReader.queryMemoryMbByPackage(targets)
+                            SmartNowBarRuntime.updateRecentMemoryMap(mem)
+                        }
+                        delay(MEM_POLL_MS)
                     }
                 }
         }
@@ -254,11 +401,75 @@ class NowBarNotificationService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        val isNew = seenNotifKeys.add(sbn.key)
+        if (isNew && SmartNowBarRuntime.config.value.showNotificationPeek) {
+            maybeEmitPeek(sbn)
+        }
         refreshNotifications()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        seenNotifKeys.remove(sbn.key)
         refreshNotifications()
+    }
+
+    private fun maybeEmitPeek(sbn: StatusBarNotification) {
+        if (sbn.packageName == packageName) return
+        if (sbn.packageName in SmartNowBarRuntime.config.value.blacklistedPackages) return
+        val n = sbn.notification ?: return
+        val isSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val isOngoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        if (isSummary || isOngoing || !sbn.isClearable) return
+        val extras = n.extras ?: return
+        if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return
+
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        if (title.isEmpty() && text.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        SmartNowBarRuntime.engine.updatePeek(
+            NotificationPeek(
+                key = sbn.key,
+                packageName = sbn.packageName,
+                appLabel = AppInfoCache.getLabel(this, sbn.packageName),
+                title = title.ifEmpty { AppInfoCache.getLabel(this, sbn.packageName) },
+                text = text,
+                timestampMs = now,
+                expiresAtMs = now + PEEK_DURATION_MS,
+                contentIntent = n.contentIntent
+            )
+        )
+    }
+
+    private fun handleRingerChanged(intent: Intent) {
+        if (!initialRingerSkipped) {
+            initialRingerSkipped = true
+            return
+        }
+        val mode = intent.getIntExtra(AudioManager.EXTRA_RINGER_MODE, -1)
+        when (mode) {
+            AudioManager.RINGER_MODE_NORMAL ->
+                SmartNowBarRuntime.emitSystemEvent(SystemEventKind.RINGER, "Ring Mode", accentHex = "#7FB7FF", durationMs = 2_600L)
+            AudioManager.RINGER_MODE_VIBRATE ->
+                SmartNowBarRuntime.emitSystemEvent(SystemEventKind.RINGER, "Vibrate Mode", accentHex = "#FBBF24", durationMs = 2_600L)
+            AudioManager.RINGER_MODE_SILENT ->
+                SmartNowBarRuntime.emitSystemEvent(SystemEventKind.RINGER, "Silent Mode", accentHex = "#F87171", durationMs = 2_600L)
+        }
+    }
+
+    private fun handleDndChanged() {
+        if (!initialDndSkipped) {
+            initialDndSkipped = true
+            return
+        }
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val filter = nm.currentInterruptionFilter
+        if (filter == NotificationManager.INTERRUPTION_FILTER_ALL) {
+            SmartNowBarRuntime.emitSystemEvent(SystemEventKind.DND, "DND Off", accentHex = "#94A3B8", durationMs = 2_400L)
+        } else {
+            SmartNowBarRuntime.emitSystemEvent(SystemEventKind.DND, "DND Active", accentHex = "#A78BFA", durationMs = 3_000L)
+        }
     }
 
     private fun registerSystemReceivers() {
@@ -268,10 +479,21 @@ class NowBarNotificationService : NotificationListenerService() {
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(ACTION_BT_BATTERY_LEVEL)
             addAction(ACTION_LYRIC_BRIDGE)
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_LOW)
         }
         ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         listenersRegistered = true
     }
+
+    private fun findFallbackController(): MediaController? = runCatching {
+        val component = ComponentName(this, NowBarNotificationService::class.java)
+        val list = mediaSessionManager?.getActiveSessions(component).orEmpty()
+        list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list.firstOrNull()
+    }.getOrNull()
 
     private fun attachMediaSessions() {
         runCatching {
@@ -330,14 +552,25 @@ class NowBarNotificationService : NotificationListenerService() {
         val scaledArt = rawArt?.let(::downscaleBitmap)
         SmartNowBarRuntime.setArtwork(scaledArt)
 
+        val actions = state?.actions ?: 0L
+        val canPrev = actions == 0L || (actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
+        val canNext = actions == 0L || (actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
+        val canSeek = actions == 0L || (actions and PlaybackState.ACTION_SEEK_TO) != 0L
+
         SmartNowBarRuntime.engine.updateMedia(
             MediaSnapshot(
                 packageName = controller.packageName,
-                title = title.ifEmpty { controller.packageName },
+                title = title.ifEmpty { AppInfoCache.getLabel(this, controller.packageName) },
                 artist = artist,
                 isPlaying = state?.state == PlaybackState.STATE_PLAYING,
+                playbackState = state?.state ?: PlaybackState.STATE_NONE,
                 durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L,
                 positionMs = state?.position?.coerceAtLeast(0L) ?: 0L,
+                playbackSpeed = state?.playbackSpeed ?: 1f,
+                lastPositionUpdateTimeMs = state?.lastPositionUpdateTime?.takeIf { it > 0L } ?: SystemClock.elapsedRealtime(),
+                canSkipPrevious = canPrev,
+                canSkipNext = canNext,
+                canSeek = canSeek,
                 hasArtwork = scaledArt != null
             )
         )
@@ -352,15 +585,6 @@ class NowBarNotificationService : NotificationListenerService() {
         return Bitmap.createScaledBitmap(src, w, h, true)
     }
 
-    private fun stopMediaForPackage(pkg: String) {
-        val target = activeController?.takeIf { it.packageName == pkg }
-            ?: runCatching {
-                val component = ComponentName(this, NowBarNotificationService::class.java)
-                mediaSessionManager?.getActiveSessions(component)?.firstOrNull { it.packageName == pkg }
-            }.getOrNull()
-        target?.transportControls?.stop()
-    }
-
     private fun hasBluetoothConnect(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
@@ -370,19 +594,26 @@ class NowBarNotificationService : NotificationListenerService() {
         if (!hasBluetoothConnect()) return
         val device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
         val addr = device.address ?: return
+        val devName = device.name ?: "Bluetooth Audio"
         if (connected) {
             connectedBtAddress = addr
-            connectedBtName = device.name ?: "Bluetooth Audio"
+            connectedBtName = devName
             val existing = SmartNowBarRuntime.engine.state.value.bluetooth
             SmartNowBarRuntime.engine.updateBluetooth(
                 BluetoothSnapshot(
-                    deviceName = connectedBtName ?: "Bluetooth Audio",
+                    deviceName = devName,
                     address = addr,
                     batteryPercent = existing?.takeIf { it.address == addr }?.batteryPercent,
                     leftPercent = existing?.takeIf { it.address == addr }?.leftPercent,
                     rightPercent = existing?.takeIf { it.address == addr }?.rightPercent,
                     casePercent = existing?.takeIf { it.address == addr }?.casePercent
                 )
+            )
+            SmartNowBarRuntime.emitSystemEvent(
+                SystemEventKind.BLUETOOTH,
+                "BT · $devName",
+                accentHex = "#60A5FA",
+                durationMs = 3_200L
             )
             if (SmartNowBarRuntime.config.value.useRootBtDumpsys && SmartNowBarRuntime.rootGranted.value == true) {
                 refreshBluetoothViaDumpsys()
@@ -391,6 +622,12 @@ class NowBarNotificationService : NotificationListenerService() {
             connectedBtAddress = null
             connectedBtName = null
             SmartNowBarRuntime.engine.updateBluetooth(null)
+            SmartNowBarRuntime.emitSystemEvent(
+                SystemEventKind.BLUETOOTH,
+                "BT Disconnected",
+                accentHex = "#94A3B8",
+                durationMs = 2_400L
+            )
         }
     }
 
@@ -425,63 +662,88 @@ class NowBarNotificationService : NotificationListenerService() {
 
     private fun refreshNotifications() {
         val current = runCatching { activeNotifications }.getOrNull().orEmpty()
-        val cards = current.mapNotNull(::mapToActivityCard)
+        val unread = HashMap<String, Int>()
+        val cards = ArrayList<ActivityCard>()
+
+        current.forEach { sbn ->
+            if (sbn.packageName == packageName) return@forEach
+            val n = sbn.notification ?: return@forEach
+            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return@forEach
+            val extras = n.extras ?: return@forEach
+            val isOngoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0
+            val isForeground = (n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+
+            if (!isOngoing && !isForeground && sbn.isClearable && !extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
+                unread[sbn.packageName] = (unread[sbn.packageName] ?: 0) + 1
+            }
+
+            mapToActivityCard(sbn, n, extras)?.let { cards.add(it) }
+        }
+
+        SmartNowBarRuntime.engine.updateUnreadCounts(unread)
         SmartNowBarRuntime.engine.updateActivities(cards)
     }
 
-    private fun mapToActivityCard(sbn: StatusBarNotification): ActivityCard? {
-        if (sbn.packageName == packageName) return null
-        val n = sbn.notification ?: return null
-        val extras = n.extras ?: return null
+    private fun mapToActivityCard(
+        sbn: StatusBarNotification,
+        n: Notification,
+        extras: android.os.Bundle
+    ): ActivityCard? {
         if (sbn.packageName == activeMediaPackage && extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
             return null
         }
+
         val isOngoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val isForeground = (n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+        val isCall = n.category == Notification.CATEGORY_CALL
+        val usesChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
+        val isAlarmOrTimer = n.category == Notification.CATEGORY_ALARM || n.category == "stopwatch" || usesChronometer
         val hasProgress = extras.containsKey(Notification.EXTRA_PROGRESS_MAX) &&
             (extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) > 0 ||
                 extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false))
 
-        if (!isOngoing && !hasProgress) return null
+        if (!isOngoing && !isForeground && !isCall && !isAlarmOrTimer && !hasProgress) return null
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val subtitle = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        if (title.isEmpty() && !hasProgress) return null
+        if (title.isEmpty() && !hasProgress && !isCall) return null
 
         val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0).takeIf { hasProgress && it > 0 }
         val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0).takeIf { progressMax != null }
         val indeterminate = hasProgress && extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
 
-        val cancelAction = n.actions?.firstOrNull { act ->
-            val label = act.title?.toString()?.lowercase(Locale.ROOT).orEmpty()
-            act.actionIntent != null && CANCEL_KEYWORDS.any { kw -> label.contains(kw) }
-        }
+        val whenMs = n.`when`
+        val chronoBaseMs = if (usesChronometer && whenMs > 0L) whenMs else null
 
-        val dismissAction: CardDismissAction? = when {
-            cancelAction?.actionIntent != null -> CardDismissAction.CancelIntent(
-                intent = cancelAction.actionIntent,
-                label = cancelAction.title?.toString()?.ifBlank { "Cancel" } ?: "Cancel"
-            )
-            sbn.isClearable || isOngoing -> CardDismissAction.DismissNotification(sbn.key)
-            else -> null
+        val priority = when {
+            isCall -> 150
+            hasProgress -> 120
+            isAlarmOrTimer -> 100
+            isForeground -> 70
+            else -> 50
         }
 
         return ActivityCard(
             id = "notif:${sbn.key}",
             packageName = sbn.packageName,
-            title = title.ifEmpty { sbn.packageName },
+            title = title.ifEmpty { AppInfoCache.getLabel(this, sbn.packageName) },
             subtitle = subtitle,
-            isOngoing = isOngoing,
+            isOngoing = isOngoing || isForeground || isCall || isAlarmOrTimer,
+            isCall = isCall,
             progress = progress,
             progressMax = progressMax,
             indeterminate = indeterminate,
-            priority = if (hasProgress) 100 else 50,
-            dismissAction = dismissAction
+            chronometerBaseMs = chronoBaseMs,
+            contentIntent = n.contentIntent,
+            priority = priority
         )
     }
 
     private fun cleanup() {
+        transientJob?.cancel()
         sysfsJob?.cancel()
         btPollJob?.cancel()
+        memPollJob?.cancel()
         chargingMonitor?.stop()
         chargingMonitor = null
         activeController?.unregisterCallback(mediaCallback)
@@ -490,10 +752,16 @@ class NowBarNotificationService : NotificationListenerService() {
             runCatching { mgr.removeOnActiveSessionsChangedListener(sessionsListener) }
         }
         mediaSessionManager = null
+        if (torchCallbackRegistered) {
+            runCatching { cameraManager?.unregisterTorchCallback(torchCallback) }
+            torchCallbackRegistered = false
+        }
         if (listenersRegistered) {
             runCatching { unregisterReceiver(systemReceiver) }
             listenersRegistered = false
         }
-        SmartNowBarRuntime.dispatcher = null
+        SmartNowBarRuntime.mediaBridge = null
+        SmartNowBarRuntime.torchToggle = null
+        RootShell.close()
     }
 }

@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 class SmartNowBarEngine {
+    companion object {
+        const val TWO_HOURS_MS = 2L * 60L * 60L * 1000L
+    }
+
     private val _state = MutableStateFlow(SmartNowBarState())
     val state: StateFlow<SmartNowBarState> = _state.asStateFlow()
 
@@ -13,72 +17,206 @@ class SmartNowBarEngine {
     fun updateLyric(lyric: LyricLine?) = _state.update { it.copy(lyric = lyric) }
     fun updateBluetooth(bt: BluetoothSnapshot?) = _state.update { it.copy(bluetooth = bt) }
     fun updateCharging(charging: ChargingSnapshot?) = _state.update { it.copy(charging = charging) }
+    fun updateCurrentApp(app: CurrentAppSnapshot?) = _state.update { it.copy(currentApp = app) }
+    fun updateRecentApps(apps: List<RecentAppEntry>) = _state.update { it.copy(recentApps = apps) }
+    fun updateUnreadCounts(counts: Map<String, Int>) = _state.update { it.copy(unreadCounts = counts) }
     fun updateActivities(cards: List<ActivityCard>) = _state.update { it.copy(activities = cards) }
+    fun updatePeek(peek: NotificationPeek?) = _state.update { it.copy(activePeek = peek) }
+    fun updateSystemEvent(ev: SystemToastEvent?) = _state.update { it.copy(systemEvent = ev) }
+    fun updateTorch(on: Boolean) = _state.update { it.copy(torchOn = on) }
+    fun selectTab(tabId: String?) = _state.update { it.copy(selectedTabId = tabId) }
 
     fun updateLayoutConstraints(shadeExpanded: Boolean, availableWidthPx: Int) = _state.update {
         it.copy(shadeExpanded = shadeExpanded, availableWidthPx = availableWidthPx)
     }
 
-    fun hideLocalCard(id: String) = _state.update {
-        it.copy(hiddenLocalIds = it.hiddenLocalIds + id)
+    fun clearExpiredTransients(nowWallMs: Long = System.currentTimeMillis()) = _state.update { s ->
+        val peek = s.activePeek?.takeIf { it.expiresAtMs > nowWallMs }
+        val sys = s.systemEvent?.takeIf { it.expiresAtMs > nowWallMs }
+        if (peek === s.activePeek && sys === s.systemEvent) s
+        else s.copy(activePeek = peek, systemEvent = sys)
     }
 
-    fun clearHiddenLocalCards() = _state.update {
-        it.copy(hiddenLocalIds = emptySet())
+    /**
+     * Builds the ordered list of active swipeable tabs.
+     * Both the compact pill swipe gesture and the expanded tab pager read this SAME list.
+     */
+    fun buildActiveTabs(
+        snapshot: SmartNowBarState,
+        cfg: NowBarConfig,
+        nowWallMs: Long = System.currentTimeMillis()
+    ): List<NowBarTab> {
+        val tabs = ArrayList<NowBarTab>()
+
+        val peek = snapshot.activePeek
+        if (cfg.showNotificationPeek && peek != null && peek.expiresAtMs > nowWallMs) {
+            tabs.add(NowBarTab.Peek(peek))
+        }
+
+        val sys = snapshot.systemEvent
+        if (cfg.showSystemEvents && sys != null && sys.expiresAtMs > nowWallMs) {
+            tabs.add(NowBarTab.SystemEv(sys))
+        }
+
+        // Priority ongoing calls come early
+        sortedActivities(snapshot).filter { it.isCall }.forEach {
+            tabs.add(NowBarTab.Activity(it))
+        }
+
+        // Music tab
+        snapshot.media?.let { media ->
+            tabs.add(NowBarTab.Media(media, snapshot.lyric?.takeIf { it.text.isNotBlank() }))
+        }
+
+        // Bluetooth device tab (distinct blue theme!)
+        snapshot.bluetooth?.let { bt ->
+            tabs.add(NowBarTab.Bluetooth(bt))
+        }
+
+        // Charging telemetry tab (distinct emerald theme!)
+        snapshot.charging?.takeIf { it.isPlugged }?.let { ch ->
+            tabs.add(NowBarTab.Charging(ch))
+        }
+
+        // Torch tab (warm amber theme!)
+        if (cfg.showTorchIndicator && snapshot.torchOn) {
+            tabs.add(NowBarTab.Torch(true))
+        }
+
+        // Non-call ongoing progress & activity cards (indigo theme, capped at 3 tabs to keep swipe snappy)
+        sortedActivities(snapshot)
+            .filterNot { it.isCall }
+            .take(3)
+            .forEach { tabs.add(NowBarTab.Activity(it)) }
+
+        // Current app fallback tab if nothing else is active
+        if (tabs.isEmpty() && cfg.showCurrentAppInPill) {
+            snapshot.currentApp?.takeIf { it.packageName !in cfg.blacklistedPackages }?.let { app ->
+                tabs.add(NowBarTab.CurrentApp(app))
+            }
+        }
+
+        return tabs
     }
 
-    fun visibleActivities(snapshot: SmartNowBarState): List<ActivityCard> =
-        snapshot.activities
-            .filterNot { it.id in snapshot.hiddenLocalIds }
-            .sortedByDescending { it.priority }
+    fun resolveSelectedTabIndex(
+        tabs: List<NowBarTab>,
+        snapshot: SmartNowBarState,
+        nowWallMs: Long = System.currentTimeMillis()
+    ): Int {
+        if (tabs.isEmpty()) return 0
+        // Transient notification peek / system toast temporarily takes focus at index 0.
+        if (tabs.first() is NowBarTab.Peek && (tabs.first() as NowBarTab.Peek).peek.expiresAtMs > nowWallMs) {
+            return 0
+        }
+        if (tabs.first() is NowBarTab.SystemEv && (tabs.first() as NowBarTab.SystemEv).event.expiresAtMs > nowWallMs) {
+            return 0
+        }
+        val wanted = snapshot.selectedTabId ?: return 0
+        val idx = tabs.indexOfFirst { it.tabId == wanted }
+        return if (idx >= 0) idx else 0
+    }
 
-    fun selectCompactSlot(snapshot: SmartNowBarState): CompactSlot {
+    fun cycleTab(cfg: NowBarConfig, delta: Int) {
+        val snap = _state.value
+        val tabs = buildActiveTabs(snap, cfg)
+        if (tabs.size <= 1) return
+        val cur = resolveSelectedTabIndex(tabs, snap)
+        val next = ((cur + delta) % tabs.size + tabs.size) % tabs.size
+        _state.update { it.copy(selectedTabId = tabs[next].tabId) }
+    }
+
+    fun filteredRecentApps(
+        snapshot: SmartNowBarState,
+        cfg: NowBarConfig,
+        nowWallMs: Long = System.currentTimeMillis()
+    ): List<RecentAppEntry> {
+        if (!cfg.showRecentAppsRow) return emptyList()
+        return snapshot.recentApps
+            .asSequence()
+            .filterNot { it.packageName in cfg.blacklistedPackages }
+            .filter { entry ->
+                !cfg.autoClearInactiveTasks ||
+                    entry.isCurrent ||
+                    entry.isPlayingMedia ||
+                    (nowWallMs - entry.lastActiveMs) <= TWO_HOURS_MS
+            }
+            .map { entry ->
+                val unread = snapshot.unreadCounts[entry.packageName] ?: entry.unreadCount
+                val playing = snapshot.media?.let { it.packageName == entry.packageName && it.isPlaying } ?: false
+                entry.copy(
+                    isCurrent = snapshot.currentApp?.packageName == entry.packageName,
+                    unreadCount = unread,
+                    isPlayingMedia = playing
+                )
+            }
+            .sortedWith(
+                compareByDescending<RecentAppEntry> { it.isCurrent }
+                    .thenByDescending { it.isPlayingMedia }
+                    .thenByDescending { it.lastActiveMs }
+            )
+            .take(cfg.maxRecentApps.coerceIn(1, 10))
+            .toList()
+    }
+
+    fun sortedActivities(snapshot: SmartNowBarState): List<ActivityCard> =
+        snapshot.activities.sortedByDescending { it.priority }
+
+    fun hasExpandedContent(
+        snapshot: SmartNowBarState,
+        cfg: NowBarConfig,
+        nowWallMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (buildActiveTabs(snapshot, cfg, nowWallMs).isNotEmpty()) return true
+        if (filteredRecentApps(snapshot, cfg, nowWallMs).isNotEmpty()) return true
+        return false
+    }
+
+    fun selectCompactSlot(
+        snapshot: SmartNowBarState,
+        cfg: NowBarConfig,
+        nowWallMs: Long = System.currentTimeMillis()
+    ): CompactSlot {
         if (snapshot.shadeExpanded || snapshot.availableWidthPx < snapshot.minReadableWidthPx) {
             return CompactSlot.Hidden
         }
+        val tabs = buildActiveTabs(snapshot, cfg, nowWallMs)
+        if (tabs.isEmpty()) return CompactSlot.Hidden
+        val idx = resolveSelectedTabIndex(tabs, snapshot, nowWallMs)
+        return tabToCompactSlot(tabs[idx])
+    }
 
-        val activeProgress = visibleActivities(snapshot).firstOrNull {
-            it.indeterminate || (it.progress != null && it.progressMax != null && it.progressMax > 0)
+    fun tabToCompactSlot(tab: NowBarTab): CompactSlot = when (tab) {
+        is NowBarTab.Peek -> CompactSlot.PeekNotification(tab.peek.packageName, tab.peek.title, tab.peek.text, tab.accentHex)
+        is NowBarTab.SystemEv -> CompactSlot.SystemEvent(tab.event.kind, tab.event.label, tab.accentHex)
+        is NowBarTab.Media -> {
+            if (tab.media.isPlaying && tab.lyric != null && tab.lyric.text.isNotBlank()) {
+                CompactSlot.Lyric(tab.media.packageName, tab.lyric.text)
+            } else {
+                CompactSlot.Media(tab.media.packageName, tab.media.title, tab.media.isPlaying)
+            }
         }
-        if (activeProgress != null) {
-            val fraction = if (
-                !activeProgress.indeterminate &&
-                activeProgress.progressMax != null &&
-                activeProgress.progressMax > 0
-            ) {
-                (activeProgress.progress ?: 0).toFloat() / activeProgress.progressMax.toFloat()
-            } else null
-            return CompactSlot.Progress(
-                label = activeProgress.title,
-                fraction = fraction?.coerceIn(0f, 1f),
-                indeterminate = activeProgress.indeterminate
-            )
+        is NowBarTab.Bluetooth -> CompactSlot.Bluetooth(
+            tab.bt.deviceName,
+            tab.bt.batteryPercent,
+            tab.bt.leftPercent,
+            tab.bt.rightPercent
+        )
+        is NowBarTab.Charging -> CompactSlot.Charging(tab.charging.watts, tab.charging.percent)
+        is NowBarTab.Torch -> CompactSlot.Torch(tab.isOn)
+        is NowBarTab.Activity -> {
+            val c = tab.card
+            when {
+                c.isCall -> CompactSlot.Call(c.packageName, c.title, c.chronometerBaseMs)
+                c.indeterminate || (c.progressMax != null && c.progressMax > 0) -> {
+                    val frac = if (!c.indeterminate && c.progressMax != null && c.progressMax > 0) {
+                        ((c.progress ?: 0).toFloat() / c.progressMax.toFloat()).coerceIn(0f, 1f)
+                    } else null
+                    CompactSlot.Progress(c.packageName, c.title, frac, c.indeterminate)
+                }
+                else -> CompactSlot.Activity(c.packageName, c.title, c.chronometerBaseMs)
+            }
         }
-
-        val topActivity = visibleActivities(snapshot).firstOrNull { it.isOngoing }
-        if (topActivity != null) {
-            return CompactSlot.Activity(topActivity.title)
-        }
-
-        val media = snapshot.media
-        val lyric = snapshot.lyric
-        if (media?.isPlaying == true && lyric != null && lyric.text.isNotBlank()) {
-            return CompactSlot.Lyric(lyric.text)
-        }
-        if (media != null && media.isPlaying) {
-            return CompactSlot.Media(media.title, isPlaying = true)
-        }
-
-        val bt = snapshot.bluetooth
-        if (bt != null && "bt:${bt.address}" !in snapshot.hiddenLocalIds) {
-            return CompactSlot.Bluetooth(bt.deviceName, bt.batteryPercent)
-        }
-
-        val ch = snapshot.charging
-        if (ch != null && ch.isCharging && "chg:active" !in snapshot.hiddenLocalIds) {
-            return CompactSlot.Charging(ch.watts, ch.percent)
-        }
-
-        return CompactSlot.Hidden
+        is NowBarTab.CurrentApp -> CompactSlot.CurrentApp(tab.app.packageName, tab.app.label)
     }
 }

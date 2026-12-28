@@ -18,6 +18,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -27,13 +28,16 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import dev.curtana.smartnowbar.core.AppInfoCache
 import dev.curtana.smartnowbar.core.NowBarConfig
 import dev.curtana.smartnowbar.core.SmartNowBarRuntime
 import dev.curtana.smartnowbar.overlay.NowBarAccessibilityService
 import dev.curtana.smartnowbar.root.RootAutoSetup
 import dev.curtana.smartnowbar.root.RootShell
 import dev.curtana.smartnowbar.service.NowBarNotificationService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -50,7 +54,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sysfsStatusText: TextView
     private lateinit var setupMessageText: TextView
     private lateinit var diagnosticsText: TextView
-    private lateinit var actionLogText: TextView
+    private lateinit var eventLogText: TextView
+    private lateinit var blacklistSummaryText: TextView
     private lateinit var compactPreview: SmartNowBarView
     private lateinit var expandedPreview: SmartNowBarView
 
@@ -79,10 +84,10 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        content.addView(header("Smart Now Bar · Root APK (Curtana)", 20f))
-        content.addView(caption("Unified status-bar capsule & lock-screen card over LineageOS 15 via TYPE_ACCESSIBILITY_OVERLAY + Magisk root. No LSPosed or SystemUI APK changes."))
+        content.addView(header("Smart Now Bar · v3.2 Shade Fix (Curtana)", 20f))
+        content.addView(caption("Swipeable themed tabs (Music / BT / Charging / Activities / Torch), Recent Apps row below, opaque zero-bleed cards, auto-close, and persistent su shell (stops Magisk toast spam)."))
 
-        // --- Section 1: Status & Root Auto-Setup ---
+        // --- Card 1: Root & Permissions ---
         val statusCard = card()
         rootStatusText = caption("Root: Checking...")
         listenerStatusText = caption("Notification Listener: Checking...")
@@ -95,6 +100,7 @@ class MainActivity : AppCompatActivity() {
         statusCard.addView(overlayStatusText)
         statusCard.addView(btStatusText)
         statusCard.addView(setupMessageText)
+        statusCard.addView(caption("Tip: Persistent root shell stops repeated su toasts. To hide even the 1st startup toast: Magisk → Superuser → Smart Now Bar → disable Notifications."))
 
         statusCard.addView(button("Auto-Enable Listener & Overlay via Root") {
             lifecycleScope.launch {
@@ -125,7 +131,7 @@ class MainActivity : AppCompatActivity() {
         })
         content.addView(statusCard)
 
-        // --- Section 2: Live Unified Previews ---
+        // --- Card 2: Live Unified Preview ---
         val previewCard = card()
         previewCard.addView(sectionTitle("2. Live Unified Preview"))
         previewCard.addView(caption("Compact capsule (left of curtana center cutout):"))
@@ -133,45 +139,103 @@ class MainActivity : AppCompatActivity() {
             context = this,
             mode = SmartNowBarView.Mode.COMPACT_STATUS_BAR,
             engine = SmartNowBarRuntime.engine,
-            onDismissAction = { act, name -> SmartNowBarRuntime.dispatchCardAction(act, name) }
+            onCompactSwipe = { delta ->
+                SmartNowBarRuntime.engine.cycleTab(SmartNowBarRuntime.config.value, delta)
+            }
         )
         previewCard.addView(compactPreview, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(6); bottomMargin = dp(12) })
 
-        previewCard.addView(caption("Expanded lock-screen card:"))
+        previewCard.addView(caption("Expanded panel preview (scroll carousel / test skip & seek):"))
         expandedPreview = SmartNowBarView(
             context = this,
             mode = SmartNowBarView.Mode.EXPANDED_LOCK_SCREEN,
-            engine = SmartNowBarRuntime.engine,
-            onDismissAction = { act, name -> SmartNowBarRuntime.dispatchCardAction(act, name) }
+            engine = SmartNowBarRuntime.engine
         )
         previewCard.addView(expandedPreview, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
-        previewCard.addView(button("Restore Hidden Local Pills (BT / Charging)") {
-            SmartNowBarRuntime.engine.clearHiddenLocalCards()
-        })
         content.addView(previewCard)
 
-        // --- Section 3: Layout & Appearance ---
+        // --- Card 3: Recent Apps Category (matches mockup) ---
+        val recentCard = card(glow = true)
+        recentCard.addView(sectionTitle("3. Recent Apps Category"))
+        recentCard.addView(switchRow("Enable Recent Apps Row", initialCfg.showRecentAppsRow) {
+            updateCfg { copy(showRecentAppsRow = it) }
+        })
+        recentCard.addView(switchRow("Show App Status / Memory Info", initialCfg.showAppStatusAndMemory) {
+            updateCfg { copy(showAppStatusAndMemory = it) }
+        })
+        recentCard.addView(sliderRow("Max Recent Apps Shown", initialCfg.maxRecentApps, 3, 10) {
+            updateCfg { copy(maxRecentApps = it) }
+        })
+        recentCard.addView(switchRow("Auto-clear inactive tasks (>2h)", initialCfg.autoClearInactiveTasks) {
+            updateCfg { copy(autoClearInactiveTasks = it) }
+        })
+        recentCard.addView(switchRow("Show Current Opened App in Pill", initialCfg.showCurrentAppInPill) {
+            updateCfg { copy(showCurrentAppInPill = it) }
+        })
+        blacklistSummaryText = caption(blacklistLabel(initialCfg.blacklistedPackages.size))
+        recentCard.addView(blacklistSummaryText)
+        recentCard.addView(button("Manage App Blacklist / Filter") {
+            openBlacklistDialog()
+        })
+        recentCard.addView(caption("All X / Cancel buttons are removed — cards auto-close on timeout, outside tap, app switch, or lock-screen sleep."))
+        content.addView(recentCard)
+
+        // --- Card 4: Dynamic Island Features & Auto-Close ---
+        val islandCard = card()
+        islandCard.addView(sectionTitle("4. Dynamic Island & Auto-Close"))
+        islandCard.addView(sliderRow("Auto-Close Timeout (seconds)", initialCfg.autoCloseSeconds, 3, 15) {
+            updateCfg { copy(autoCloseSeconds = it) }
+        })
+        islandCard.addView(switchRow("New Notification Peek Popups", initialCfg.showNotificationPeek) {
+            updateCfg { copy(showNotificationPeek = it) }
+        })
+        islandCard.addView(switchRow("System Flashes (Ringer / DND / BT / Batt)", initialCfg.showSystemEvents) {
+            updateCfg { copy(showSystemEvents = it) }
+        })
+        islandCard.addView(switchRow("Flashlight / Torch Indicator & Toggle", initialCfg.showTorchIndicator) {
+            updateCfg { copy(showTorchIndicator = it) }
+        })
+        islandCard.addView(switchRow("Live Media Waveform Animation", initialCfg.showMediaWaveform) {
+            updateCfg { copy(showMediaWaveform = it) }
+        })
+        islandCard.addView(switchRow("Icon-Only Pill When Showing Current App", initialCfg.compactIconOnlyIdle) {
+            updateCfg { copy(compactIconOnlyIdle = it) }
+        })
+        content.addView(islandCard)
+
+        // --- Card 5: Layout, Blur & Colors ---
         val styleCard = card()
-        styleCard.addView(sectionTitle("3. Layout, Blur & Colors"))
+        styleCard.addView(sectionTitle("5. Layout, Blur & Colors"))
         styleCard.addView(switchRow("Enable Overlay Master Switch", initialCfg.overlayEnabled) {
             updateCfg { copy(overlayEnabled = it) }
         })
         styleCard.addView(switchRow("Show Compact Bar Right of Clock", initialCfg.showCompactStatusBar) {
             updateCfg { copy(showCompactStatusBar = it) }
         })
-        styleCard.addView(switchRow("Show Expanded Card on Lock Screen", initialCfg.showOnLockScreen) {
+        styleCard.addView(switchRow("Show Now Bar Pill on Lock Screen", initialCfg.showOnLockScreen) {
             updateCfg { copy(showOnLockScreen = it) }
+        })
+        styleCard.addView(switchRow("Keep Lock Screen Expanded (Off = Pill Only)", initialCfg.lockScreenExpandedByDefault) {
+            updateCfg { copy(lockScreenExpandedByDefault = it) }
+        })
+        styleCard.addView(switchRow("Show Recent Apps on Lock Screen", initialCfg.showRecentsOnLockScreen) {
+            updateCfg { copy(showRecentsOnLockScreen = it) }
+        })
+        styleCard.addView(switchRow("Hide Bar When Notification Shade / QS Opens", initialCfg.hideWhenShadeOpen) {
+            updateCfg { copy(hideWhenShadeOpen = it) }
+        })
+        styleCard.addView(switchRow("Accent Glow Border", initialCfg.enableGlowBorder) {
+            updateCfg { copy(enableGlowBorder = it) }
         })
         styleCard.addView(switchRow("Hardware Blurred Artwork Backdrop", initialCfg.enableArtBlur) {
             updateCfg { copy(enableArtBlur = it) }
         })
-
         styleCard.addView(sliderRow("Clock X Offset (dp)", initialCfg.compactOffsetXDp, 20, 160) {
             updateCfg { copy(compactOffsetXDp = it) }
         })
@@ -184,7 +248,7 @@ class MainActivity : AppCompatActivity() {
         styleCard.addView(sliderRow("Lock-Screen Bottom Margin (dp)", initialCfg.expandedBottomMarginDp, 12, 160) {
             updateCfg { copy(expandedBottomMarginDp = it) }
         })
-        styleCard.addView(sliderRow("Background Opacity (%)", initialCfg.bgAlphaPercent, 25, 100) {
+        styleCard.addView(sliderRow("Background Opacity (%)", initialCfg.bgAlphaPercent, 75, 100) {
             updateCfg { copy(bgAlphaPercent = it) }
         })
         styleCard.addView(sliderRow("Corner Radius (dp)", initialCfg.cornerRadiusDp, 10, 28) {
@@ -200,25 +264,25 @@ class MainActivity : AppCompatActivity() {
         }
         val bgInput = EditText(this).apply {
             setText(initialCfg.bgColorHex)
-            hint = "#141820"
+            hint = "#0F141F"
             setTextColor(Color.parseColor("#EEF2F7"))
             setHintTextColor(Color.parseColor("#6B778D"))
             inputType = InputType.TYPE_CLASS_TEXT
         }
         styleCard.addView(caption("Accent Hex (e.g. #7FB7FF or #4ADE80):"))
         styleCard.addView(accentInput)
-        styleCard.addView(caption("Background Hex (e.g. #141820 or #0A0D12):"))
+        styleCard.addView(caption("Background Hex (e.g. #141923 or #0A0D12):"))
         styleCard.addView(bgInput)
         styleCard.addView(button("Apply Colors") {
             val acc = accentInput.text.toString().trim().ifEmpty { "#7FB7FF" }
-            val bg = bgInput.text.toString().trim().ifEmpty { "#141820" }
+            val bg = bgInput.text.toString().trim().ifEmpty { "#0F141F" }
             updateCfg { copy(accentColorHex = acc, bgColorHex = bg) }
         })
         content.addView(styleCard)
 
-        // --- Section 4: Root Telemetry & Native Media Key ---
+        // --- Card 6: Root Polling, Calibration & Native Media ---
         val rootCard = card()
-        rootCard.addView(sectionTitle("4. Root Polling, Calibration & Native Media"))
+        rootCard.addView(sectionTitle("6. Root Polling, Calibration & Native Media"))
         diagnosticsText = caption("Waiting for charging telemetry...")
         sysfsStatusText = caption("Sysfs: idle")
         rootCard.addView(diagnosticsText)
@@ -229,6 +293,9 @@ class MainActivity : AppCompatActivity() {
         })
         rootCard.addView(switchRow("Use Root Bluetooth dumpsys Fallback", initialCfg.useRootBtDumpsys) {
             updateCfg { copy(useRootBtDumpsys = it) }
+        })
+        rootCard.addView(switchRow("Sample Recent App RAM (MB) via Root ps", initialCfg.useRootMemoryStats) {
+            updateCfg { copy(useRootMemoryStats = it) }
         })
         rootCard.addView(switchRow("Kernel reports µA (divide by 1000)", currentCal.currentDivisorToMa >= 500.0) { checked ->
             val prev = SmartNowBarRuntime.calibration.value
@@ -249,7 +316,7 @@ class MainActivity : AppCompatActivity() {
             setHintTextColor(Color.parseColor("#6B778D"))
             inputType = InputType.TYPE_CLASS_TEXT
         }
-        rootCard.addView(caption("Verified LineageOS lock-screen media key (optional, leave blank if unverified):"))
+        rootCard.addView(caption("Verified LineageOS lock-screen media key (optional):"))
         rootCard.addView(mediaKeyInput)
         rootCard.addView(button("Hide Native Lock-Screen Media") {
             val key = mediaKeyInput.text.toString().trim()
@@ -268,18 +335,18 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 val res = RootAutoSetup.setNativeLockScreenMediaHidden(this@MainActivity, key, false)
                 setupMessageText.text = res.fold(
-                    onSuccess = { "Restored original native lock-screen media setting ($key)." },
+                    onSuccess = { "Restored original native lock-screen media ($key)." },
                     onFailure = { "Restore failed: ${it.message}" }
                 )
             }
         })
         content.addView(rootCard)
 
-        // --- Section 5: Action Log ---
+        // --- Card 7: Live Event Log ---
         val logCard = card()
-        logCard.addView(sectionTitle("5. X-Button Dispatch Log"))
-        actionLogText = caption("")
-        logCard.addView(actionLogText)
+        logCard.addView(sectionTitle("7. Live Event Log"))
+        eventLogText = caption("")
+        logCard.addView(eventLogText)
         content.addView(logCard)
 
         lifecycleScope.launch {
@@ -292,6 +359,34 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshStatusLabels()
     }
+
+    private fun openBlacklistDialog() {
+        val apps = AppInfoCache.listLaunchableApps(this)
+        if (apps.isEmpty()) {
+            setupMessageText.text = "No launchable apps returned by PackageManager."
+            return
+        }
+        val currentBlacklist = SmartNowBarRuntime.config.value.blacklistedPackages.toMutableSet()
+        val labels = apps.map { it.label }.toTypedArray()
+        val checked = BooleanArray(apps.size) { i -> apps[i].packageName in currentBlacklist }
+
+        AlertDialog.Builder(this)
+            .setTitle("Hide Apps from Smart Now Bar")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                val pkg = apps[which].packageName
+                if (isChecked) currentBlacklist.add(pkg) else currentBlacklist.remove(pkg)
+            }
+            .setPositiveButton("Save") { _, _ ->
+                updateCfg { copy(blacklistedPackages = currentBlacklist.toSet()) }
+                blacklistSummaryText.text = blacklistLabel(currentBlacklist.size)
+                SmartNowBarRuntime.logEvent("Updated blacklist (${currentBlacklist.size} apps hidden)")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun blacklistLabel(count: Int): String =
+        if (count == 0) "Filtered apps: none hidden" else "Filtered apps: $count hidden"
 
     private fun updateCfg(transform: NowBarConfig.() -> NowBarConfig) {
         val next = SmartNowBarRuntime.config.value.transform()
@@ -334,8 +429,15 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 launch {
-                    SmartNowBarRuntime.lastActionLog.collect { log ->
-                        actionLogText.text = log
+                    SmartNowBarRuntime.lastEventLog.collect { log ->
+                        eventLogText.text = log
+                    }
+                }
+                launch {
+                    while (isActive) {
+                        compactPreview.updateLiveTicks()
+                        expandedPreview.updateLiveTicks()
+                        delay(1_000L)
                     }
                 }
                 launch {
@@ -345,8 +447,9 @@ class MainActivity : AppCompatActivity() {
                         SmartNowBarRuntime.config
                     ) { state, art, cfg -> Triple(state, art, cfg) }
                         .collect { (state, art, cfg) ->
-                            compactPreview.render(state, art, cfg)
-                            expandedPreview.render(state, art, cfg)
+                            compactPreview.render(state, art, cfg, showCountdownBar = false)
+                            expandedPreview.render(state, art, cfg, showCountdownBar = false)
+                            blacklistSummaryText.text = blacklistLabel(cfg.blacklistedPackages.size)
                             val ch = state.charging
                             diagnosticsText.text = if (ch == null) {
                                 "Waiting for charging telemetry..."
@@ -369,12 +472,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun card(): LinearLayout = LinearLayout(this).apply {
+    private fun card(glow: Boolean = false): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
             setColor(Color.parseColor("#141923"))
             cornerRadius = dp(18).toFloat()
-            setStroke(dp(1), Color.parseColor("#252F42"))
+            setStroke(dp(1), Color.parseColor(if (glow) "#667FB7FF" else "#252F42"))
         }
         setPadding(dp(14), dp(12), dp(14), dp(12))
         layoutParams = LinearLayout.LayoutParams(
@@ -382,7 +485,6 @@ class MainActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(12) }
     }
-
 
     private fun header(label: String, sp: Float): TextView = TextView(this).apply {
         text = label

@@ -6,11 +6,6 @@ interface LyricSource {
     fun fromIntent(intent: Intent): LyricLine?
 }
 
-/**
- * Accepts optional explicit broadcasts matching a configured action once a
- * music player or companion lyric bridge emits real lyric lines.
- * Does not fabricate fake lyrics from track titles.
- */
 class BroadcastLyricSource(
     private val expectedAction: String,
     private val textExtra: String = "lyric",

@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Needed on Android 11-15 so real app icons, labels, and launch intents load for all recent apps -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -22,7 +24,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Legal API 35 access to ongoing notifications & active MediaSessions -->
         <service
             android:name=".service.NowBarNotificationService"
             android:exported="true"
@@ -33,7 +34,6 @@
             </intent-filter>
         </service>
 
-        <!-- Renders TYPE_ACCESSIBILITY_OVERLAY above status bar & lock screen (no LSPosed) -->
         <service
             android:name=".overlay.NowBarAccessibilityService"
             android:exported="true"

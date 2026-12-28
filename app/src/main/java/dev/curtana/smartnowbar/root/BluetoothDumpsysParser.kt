@@ -2,11 +2,6 @@ package dev.curtana.smartnowbar.root
 
 import dev.curtana.smartnowbar.core.BluetoothSnapshot
 
-/**
- * Heuristic fallback parser for `dumpsys bluetooth_manager`.
- * Output layout varies across Android 15 QPR releases, so callers should treat
- * missing fields as null rather than fabricating percentages.
- */
 object BluetoothDumpsysParser {
     private val batteryRegex = Regex("""(?i)battery\s*level[^0-9]{0,12}([0-9]{1,3})""")
     private val leftRegex = Regex("""(?i)untethered[_ ]left[_ ]battery[^0-9]{0,8}([0-9]{1,3})""")

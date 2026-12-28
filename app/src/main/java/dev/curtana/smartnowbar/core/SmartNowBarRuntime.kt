@@ -1,10 +1,13 @@
 package dev.curtana.smartnowbar.core
 
+import android.app.PendingIntent
 import android.content.Context
 import android.graphics.Bitmap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 object SmartNowBarRuntime {
     private const val PREFS_NAME = "smart_now_bar_prefs"
@@ -14,21 +17,41 @@ object SmartNowBarRuntime {
     private const val KEY_OVERLAY_ENABLED = "cfg_overlay_enabled"
     private const val KEY_SHOW_COMPACT = "cfg_show_compact"
     private const val KEY_SHOW_LOCKSCREEN = "cfg_show_lockscreen"
+    private const val KEY_LOCK_EXPANDED_DEFAULT = "cfg_lock_expanded_default_v5"
+    private const val KEY_LOCK_SHOW_RECENTS = "cfg_lock_show_recents_v5"
+    private const val KEY_HIDE_ON_SHADE = "cfg_hide_on_shade_v6"
+    private const val KEY_SHOW_CURRENT_APP = "cfg_show_current_app"
+    private const val KEY_COMPACT_ICON_IDLE = "cfg_compact_icon_idle"
+    private const val KEY_SHOW_RECENTS = "cfg_show_recents"
+    private const val KEY_SHOW_APP_STATUS_MEM = "cfg_show_app_status_mem"
+    private const val KEY_MAX_RECENTS = "cfg_max_recents"
+    private const val KEY_AUTO_CLEAR_INACTIVE = "cfg_auto_clear_inactive"
+    private const val KEY_BLACKLIST = "cfg_blacklist_pkgs"
+    private const val KEY_AUTO_CLOSE_SEC = "cfg_auto_close_sec_v4"
+    private const val KEY_SHOW_PEEK = "cfg_show_notif_peek"
+    private const val KEY_SHOW_SYS_EVENTS = "cfg_show_sys_events"
+    private const val KEY_SHOW_TORCH = "cfg_show_torch"
+    private const val KEY_SHOW_WAVEFORM = "cfg_show_waveform"
+    private const val KEY_GLOW_BORDER = "cfg_glow_border"
+    private const val KEY_ENABLE_BLUR = "cfg_enable_blur"
     private const val KEY_COMPACT_X_DP = "cfg_compact_x_dp"
     private const val KEY_COMPACT_Y_DP = "cfg_compact_y_dp"
     private const val KEY_COMPACT_H_DP = "cfg_compact_h_dp"
     private const val KEY_EXPANDED_BOTTOM_DP = "cfg_expanded_bottom_dp"
-    private const val KEY_BG_COLOR = "cfg_bg_color"
+    private const val KEY_BG_COLOR = "cfg_bg_color_v4"
     private const val KEY_ACCENT_COLOR = "cfg_accent_color"
-    private const val KEY_BG_ALPHA = "cfg_bg_alpha"
+    private const val KEY_BG_ALPHA = "cfg_bg_alpha_v4"
     private const val KEY_CORNER_RADIUS = "cfg_corner_radius"
-    private const val KEY_ENABLE_BLUR = "cfg_enable_blur"
     private const val KEY_USE_ROOT_SYSFS = "cfg_use_root_sysfs"
     private const val KEY_USE_ROOT_BT = "cfg_use_root_bt"
+    private const val KEY_USE_ROOT_MEM = "cfg_use_root_mem"
     private const val KEY_NATIVE_MEDIA_KEY = "cfg_native_media_key"
     private const val KEY_HIDE_NATIVE_MEDIA = "cfg_hide_native_media"
 
     val engine = SmartNowBarEngine()
+
+    private val eventIdGen = AtomicLong(1L)
+    private val recentHistory = ConcurrentHashMap<String, RecentAppEntry>()
 
     private val _artwork = MutableStateFlow<Bitmap?>(null)
     val artwork: StateFlow<Bitmap?> = _artwork.asStateFlow()
@@ -45,8 +68,8 @@ object SmartNowBarRuntime {
     private val _screenOn = MutableStateFlow(true)
     val screenOn: StateFlow<Boolean> = _screenOn.asStateFlow()
 
-    private val _lastActionLog = MutableStateFlow("No card action dispatched yet")
-    val lastActionLog: StateFlow<String> = _lastActionLog.asStateFlow()
+    private val _lastEventLog = MutableStateFlow("Ready — no X/cancel buttons, auto-close active")
+    val lastEventLog: StateFlow<String> = _lastEventLog.asStateFlow()
 
     private val _lastSysfsNote = MutableStateFlow("Sysfs reader idle")
     val lastSysfsNote: StateFlow<String> = _lastSysfsNote.asStateFlow()
@@ -58,7 +81,14 @@ object SmartNowBarRuntime {
     val config: StateFlow<NowBarConfig> = _config.asStateFlow()
 
     @Volatile
-    var dispatcher: CardActionDispatcher? = null
+    var mediaBridge: MediaControlBridge? = null
+
+    @Volatile
+    var torchToggle: (() -> Unit)? = null
+
+    fun logEvent(msg: String) {
+        _lastEventLog.value = msg
+    }
 
     fun loadCalibration(context: Context): ChargingCalibration {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -78,21 +108,39 @@ object SmartNowBarRuntime {
 
     fun loadConfig(context: Context): NowBarConfig {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val blacklist = p.getStringSet(KEY_BLACKLIST, emptySet())?.toSet() ?: emptySet()
         val cfg = NowBarConfig(
             overlayEnabled = p.getBoolean(KEY_OVERLAY_ENABLED, true),
             showCompactStatusBar = p.getBoolean(KEY_SHOW_COMPACT, true),
             showOnLockScreen = p.getBoolean(KEY_SHOW_LOCKSCREEN, true),
+            lockScreenExpandedByDefault = p.getBoolean(KEY_LOCK_EXPANDED_DEFAULT, false),
+            showRecentsOnLockScreen = p.getBoolean(KEY_LOCK_SHOW_RECENTS, false),
+            hideWhenShadeOpen = p.getBoolean(KEY_HIDE_ON_SHADE, true),
+            showCurrentAppInPill = p.getBoolean(KEY_SHOW_CURRENT_APP, true),
+            compactIconOnlyIdle = p.getBoolean(KEY_COMPACT_ICON_IDLE, false),
+            showRecentAppsRow = p.getBoolean(KEY_SHOW_RECENTS, true),
+            showAppStatusAndMemory = p.getBoolean(KEY_SHOW_APP_STATUS_MEM, true),
+            maxRecentApps = p.getInt(KEY_MAX_RECENTS, 5).coerceIn(3, 10),
+            autoClearInactiveTasks = p.getBoolean(KEY_AUTO_CLEAR_INACTIVE, true),
+            blacklistedPackages = blacklist,
+            autoCloseSeconds = p.getInt(KEY_AUTO_CLOSE_SEC, 8).coerceIn(3, 15),
+            showNotificationPeek = p.getBoolean(KEY_SHOW_PEEK, true),
+            showSystemEvents = p.getBoolean(KEY_SHOW_SYS_EVENTS, true),
+            showTorchIndicator = p.getBoolean(KEY_SHOW_TORCH, true),
+            showMediaWaveform = p.getBoolean(KEY_SHOW_WAVEFORM, true),
+            enableGlowBorder = p.getBoolean(KEY_GLOW_BORDER, true),
+            enableArtBlur = p.getBoolean(KEY_ENABLE_BLUR, true),
             compactOffsetXDp = p.getInt(KEY_COMPACT_X_DP, 72),
             compactOffsetYDp = p.getInt(KEY_COMPACT_Y_DP, 4),
             compactHeightDp = p.getInt(KEY_COMPACT_H_DP, 26),
             expandedBottomMarginDp = p.getInt(KEY_EXPANDED_BOTTOM_DP, 36),
-            bgColorHex = p.getString(KEY_BG_COLOR, "#141820") ?: "#141820",
+            bgColorHex = p.getString(KEY_BG_COLOR, "#0F141F") ?: "#0F141F",
             accentColorHex = p.getString(KEY_ACCENT_COLOR, "#7FB7FF") ?: "#7FB7FF",
-            bgAlphaPercent = p.getInt(KEY_BG_ALPHA, 88),
-            cornerRadiusDp = p.getInt(KEY_CORNER_RADIUS, 18),
-            enableArtBlur = p.getBoolean(KEY_ENABLE_BLUR, true),
+            bgAlphaPercent = p.getInt(KEY_BG_ALPHA, 97),
+            cornerRadiusDp = p.getInt(KEY_CORNER_RADIUS, 22),
             useRootSysfs = p.getBoolean(KEY_USE_ROOT_SYSFS, true),
             useRootBtDumpsys = p.getBoolean(KEY_USE_ROOT_BT, true),
+            useRootMemoryStats = p.getBoolean(KEY_USE_ROOT_MEM, true),
             nativeLockMediaKey = p.getString(KEY_NATIVE_MEDIA_KEY, "") ?: "",
             hideNativeLockMedia = p.getBoolean(KEY_HIDE_NATIVE_MEDIA, false)
         )
@@ -106,6 +154,23 @@ object SmartNowBarRuntime {
             .putBoolean(KEY_OVERLAY_ENABLED, updated.overlayEnabled)
             .putBoolean(KEY_SHOW_COMPACT, updated.showCompactStatusBar)
             .putBoolean(KEY_SHOW_LOCKSCREEN, updated.showOnLockScreen)
+            .putBoolean(KEY_LOCK_EXPANDED_DEFAULT, updated.lockScreenExpandedByDefault)
+            .putBoolean(KEY_LOCK_SHOW_RECENTS, updated.showRecentsOnLockScreen)
+            .putBoolean(KEY_HIDE_ON_SHADE, updated.hideWhenShadeOpen)
+            .putBoolean(KEY_SHOW_CURRENT_APP, updated.showCurrentAppInPill)
+            .putBoolean(KEY_COMPACT_ICON_IDLE, updated.compactIconOnlyIdle)
+            .putBoolean(KEY_SHOW_RECENTS, updated.showRecentAppsRow)
+            .putBoolean(KEY_SHOW_APP_STATUS_MEM, updated.showAppStatusAndMemory)
+            .putInt(KEY_MAX_RECENTS, updated.maxRecentApps)
+            .putBoolean(KEY_AUTO_CLEAR_INACTIVE, updated.autoClearInactiveTasks)
+            .putStringSet(KEY_BLACKLIST, updated.blacklistedPackages.toSet())
+            .putInt(KEY_AUTO_CLOSE_SEC, updated.autoCloseSeconds)
+            .putBoolean(KEY_SHOW_PEEK, updated.showNotificationPeek)
+            .putBoolean(KEY_SHOW_SYS_EVENTS, updated.showSystemEvents)
+            .putBoolean(KEY_SHOW_TORCH, updated.showTorchIndicator)
+            .putBoolean(KEY_SHOW_WAVEFORM, updated.showMediaWaveform)
+            .putBoolean(KEY_GLOW_BORDER, updated.enableGlowBorder)
+            .putBoolean(KEY_ENABLE_BLUR, updated.enableArtBlur)
             .putInt(KEY_COMPACT_X_DP, updated.compactOffsetXDp)
             .putInt(KEY_COMPACT_Y_DP, updated.compactOffsetYDp)
             .putInt(KEY_COMPACT_H_DP, updated.compactHeightDp)
@@ -114,13 +179,96 @@ object SmartNowBarRuntime {
             .putString(KEY_ACCENT_COLOR, updated.accentColorHex)
             .putInt(KEY_BG_ALPHA, updated.bgAlphaPercent)
             .putInt(KEY_CORNER_RADIUS, updated.cornerRadiusDp)
-            .putBoolean(KEY_ENABLE_BLUR, updated.enableArtBlur)
             .putBoolean(KEY_USE_ROOT_SYSFS, updated.useRootSysfs)
             .putBoolean(KEY_USE_ROOT_BT, updated.useRootBtDumpsys)
+            .putBoolean(KEY_USE_ROOT_MEM, updated.useRootMemoryStats)
             .putString(KEY_NATIVE_MEDIA_KEY, updated.nativeLockMediaKey)
             .putBoolean(KEY_HIDE_NATIVE_MEDIA, updated.hideNativeLockMedia)
             .apply()
         _config.value = updated
+    }
+
+    fun recordAppOpened(context: Context, packageName: String) {
+        val now = System.currentTimeMillis()
+        val label = AppInfoCache.getLabel(context, packageName)
+        engine.updateCurrentApp(CurrentAppSnapshot(packageName, label, now))
+
+        val prev = recentHistory[packageName]
+        recentHistory[packageName] = RecentAppEntry(
+            packageName = packageName,
+            label = label,
+            lastActiveMs = now,
+            isCurrent = true,
+            unreadCount = prev?.unreadCount ?: 0,
+            isPlayingMedia = prev?.isPlayingMedia ?: false,
+            memoryMb = prev?.memoryMb
+        )
+        publishRecentsSnapshot()
+    }
+
+    fun seedRecentPackages(context: Context, packages: List<String>) {
+        val baseTime = System.currentTimeMillis() - 60_000L
+        packages.forEachIndexed { idx, pkg ->
+            if (!recentHistory.containsKey(pkg) && !AppInfoCache.shouldIgnoreForRecents(context, pkg)) {
+                recentHistory[pkg] = RecentAppEntry(
+                    packageName = pkg,
+                    label = AppInfoCache.getLabel(context, pkg),
+                    lastActiveMs = baseTime - (idx * 30_000L),
+                    isCurrent = false
+                )
+            }
+        }
+        publishRecentsSnapshot()
+    }
+
+    fun updateRecentMemoryMap(memMapMb: Map<String, Int>) {
+        var changed = false
+        recentHistory.keys.toList().forEach { pkg ->
+            val mem = memMapMb[pkg]
+            val prev = recentHistory[pkg]
+            if (prev != null && prev.memoryMb != mem) {
+                recentHistory[pkg] = prev.copy(memoryMb = mem)
+                changed = true
+            }
+        }
+        if (changed) publishRecentsSnapshot()
+    }
+
+    fun recentPackageNames(): List<String> = recentHistory.keys.toList()
+
+    private fun publishRecentsSnapshot() {
+        val list = recentHistory.values.sortedByDescending { it.lastActiveMs }.take(20)
+        engine.updateRecentApps(list)
+    }
+
+    fun emitSystemEvent(kind: SystemEventKind, label: String, detail: String = "", accentHex: String = "#7FB7FF", durationMs: Long = 3_500L) {
+        if (!_config.value.showSystemEvents) return
+        val ev = SystemToastEvent(
+            id = eventIdGen.incrementAndGet(),
+            kind = kind,
+            label = label,
+            detail = detail,
+            accentHex = accentHex,
+            expiresAtMs = System.currentTimeMillis() + durationMs
+        )
+        engine.updateSystemEvent(ev)
+        logEvent("Event: $label")
+    }
+
+    fun openPendingIntentOrApp(context: Context, intent: PendingIntent?, packageName: String) {
+        val sent = if (intent != null) {
+            runCatching {
+                intent.send()
+                true
+            }.getOrDefault(false)
+        } else false
+
+        if (!sent && packageName.isNotBlank()) {
+            AppInfoCache.launchApp(context, packageName)
+            logEvent("Opened ${AppInfoCache.getLabel(context, packageName)}")
+        } else if (sent) {
+            logEvent("Opened ${AppInfoCache.getLabel(context, packageName)} activity")
+        }
     }
 
     fun setArtwork(bitmap: Bitmap?) { _artwork.value = bitmap }
@@ -129,18 +277,4 @@ object SmartNowBarRuntime {
     fun setRootGranted(granted: Boolean) { _rootGranted.value = granted }
     fun setScreenOn(on: Boolean) { _screenOn.value = on }
     fun setLastSysfsNote(note: String) { _lastSysfsNote.value = note }
-
-    fun dispatchCardAction(action: CardDismissAction?, label: String): DispatchResult {
-        val activeDispatcher = dispatcher
-            ?: return DispatchResult.Failed("Notification service not connected").also {
-                _lastActionLog.value = "$label -> Failed: ${it.reason}"
-            }
-
-        val result = activeDispatcher.dispatch(action)
-        _lastActionLog.value = when (result) {
-            DispatchResult.Dispatched -> "$label -> Dispatched (${action?.javaClass?.simpleName})"
-            is DispatchResult.Failed -> "$label -> Failed: ${result.reason}"
-        }
-        return result
-    }
 }

@@ -3,8 +3,8 @@ package dev.curtana.smartnowbar.root
 import android.content.Context
 
 object RootAutoSetup {
-    private val safeComponentRegex = Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$")
-    private val safeSettingKeyRegex = Regex("^[a-z0-9_]{3,80}$")
+    private val safeComponentRegex = Regex("""^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$""")
+    private val safeSettingKeyRegex = Regex("""^[a-z0-9_]{3,80}$""")
     private const val PREFS = "smart_now_bar_root_backup"
     private const val KEY_ORIG_MEDIA_LOCK = "orig_media_lock_value"
 
@@ -39,11 +39,6 @@ object RootAutoSetup {
         ).map { }
     }
 
-    /**
-     * Suppresses duplicate native lock-screen media card cleanly and backs up
-     * the original value so it can be restored anytime.
-     * Pass the verified key from `settings list secure | grep -i media`.
-     */
     suspend fun setNativeLockScreenMediaHidden(
         context: Context,
         secureKey: String,

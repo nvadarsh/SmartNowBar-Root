@@ -37,8 +37,8 @@ object CurtanaSysfsReader {
 
             val rawVbat = map["vbat"]?.toLongOrNull() ?: 0L
             val voltageV = when {
-                rawVbat > 100_000L -> rawVbat / 1_000_000.0 // uV -> V
-                rawVbat > 100L -> rawVbat / 1_000.0         // mV -> V
+                rawVbat > 100_000L -> rawVbat / 1_000_000.0
+                rawVbat > 100L -> rawVbat / 1_000.0
                 else -> 0.0
             }
 

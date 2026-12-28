@@ -11,8 +11,8 @@ android {
         applicationId = "dev.curtana.smartnowbar"
         minSdk = 35
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0-root"
+        versionCode = 5
+        versionName = "3.2.0-root"
     }
 
     buildTypes {
@@ -24,9 +24,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Uses the debug keystore so GitHub Actions emits an installable APK
-            // for personal testing without storing secrets. Swap in a release
-            // keystore before distributing publicly.
+            // Uses runner debug keystore so GitHub Actions emits an installable APK
+            // without storing secrets. Swap in a release keystore for public builds.
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
