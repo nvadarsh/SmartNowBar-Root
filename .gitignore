@@ -1,0 +1,23 @@
+# Gradle & Android Studio
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+!gradle/wrapper/gradle-wrapper.jar
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*~
+evo_vic_audit/

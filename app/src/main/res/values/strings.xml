@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smart Now Bar</string>
+    <string name="accessibility_service_label">Smart Now Bar Overlay</string>
+    <string name="accessibility_service_description">Draws the unified Smart Now Bar capsule beside the clock and expanded lock-screen card without modifying SystemUI. Window content retrieval is disabled.</string>
+</resources>

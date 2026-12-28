@@ -1,0 +1,64 @@
+name: Build Smart Now Bar Root APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android SDK 35 is installed
+        run: |
+          SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses > /dev/null || true
+            "$SDK_MANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          else
+            echo "cmdline-tools not found; relying on runner preinstalled SDK"
+          fi
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build Debug & R8-Shrunk Release APKs
+        run: gradle --no-daemon assembleDebug assembleRelease
+
+      - name: Collect APKs
+        run: |
+          mkdir -p out_apks
+          cp app/build/outputs/apk/debug/*.apk out_apks/SmartNowBar-Root-debug.apk
+          cp app/build/outputs/apk/release/*.apk out_apks/SmartNowBar-Root-release.apk
+          ls -lh out_apks
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartNowBar-Root-APKs
+          path: out_apks/*.apk
+
+      - name: Publish to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest out_apks/*.apk --clobber
+          else
+            gh release create latest out_apks/*.apk               --title "Smart Now Bar Root (Latest)"               --notes "Automated build for Redmi Note 9 Pro (curtana) — LineageOS 15 / API 35."               --latest
+          fi
