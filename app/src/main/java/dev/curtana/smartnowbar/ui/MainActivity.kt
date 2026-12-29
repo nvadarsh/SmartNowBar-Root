@@ -106,7 +106,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        content.addView(header("Smart Now Bar · v4.3 Live Lyrics & Studio BT", 20f))
+        content.addView(header("Smart Now Bar · v4.5 Landscape & Swipe", 20f))
         content.addView(caption("Auto-flowing background pill, fixed BT auto-grant & media card height, foreground-only Recent Apps with close X, and Game Mode shade peek."))
 
         // --- Card 1: Root & Permissions ---

@@ -12,90 +12,158 @@ import java.util.concurrent.ConcurrentHashMap
 object LrclibFetcher {
     data class TimedLine(val timeMs: Long, val text: String)
 
+    private const val RETRY_NOT_FOUND_MS = 120_000L
+    private const val RETRY_TRANSIENT_MS = 20_000L
+
     private val cache = ConcurrentHashMap<String, List<TimedLine>>()
-    private val failedKeys = ConcurrentHashMap.newKeySet<String>()
+    private val retryAfterMs = ConcurrentHashMap<String, Long>()
+    private val inFlightKeys = ConcurrentHashMap.newKeySet<String>()
     private val lrcLineRegex = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?](.*)""")
+    private val suffixNoiseRegex = Regex("""\s*(?:\([^)]*\)|\[[^]]*])|\s*[|\u2022\u2014].*$""")
+    private val primaryArtistSplitRegex = Regex("""\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bx\b)\s*""", RegexOption.IGNORE_CASE)
 
     fun trackKey(title: String, artist: String): String =
         "${title.trim().lowercase()}|${artist.trim().lowercase()}"
 
-    fun lineForPosition(title: String, artist: String, positionMs: Long): String? {
+    fun isCurrentlyCached(title: String, artist: String): Boolean =
+        cache.containsKey(trackKey(title, artist))
+
+    fun shouldAttemptFetch(title: String, artist: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (title.isBlank()) return false
+        val key = trackKey(title, artist)
+        if (cache.containsKey(key) || key in inFlightKeys) return false
+        val nextTry = retryAfterMs[key] ?: 0L
+        return nowMs >= nextTry
+    }
+
+    fun lineForPosition(title: String, artist: String, positionMs: Long): String? =
+        linesForPosition(title, artist, positionMs)?.first
+
+    /**
+     * Returns (currentLine, nextLine) for the active playback position.
+     */
+    fun linesForPosition(title: String, artist: String, positionMs: Long): Pair<String, String?>? {
         val key = trackKey(title, artist)
         val lines = cache[key] ?: return null
         if (lines.isEmpty()) return null
-        var best: String? = null
-        for (item in lines) {
-            if (item.timeMs <= positionMs + 250L) {
-                best = item.text
+
+        var idx = -1
+        for (i in lines.indices) {
+            if (lines[i].timeMs <= positionMs + 300L) {
+                idx = i
             } else {
                 break
             }
         }
-        return best ?: lines.firstOrNull()?.text
+        val activeIdx = if (idx >= 0) idx else 0
+        val current = lines[activeIdx].text
+        val next = lines.getOrNull(activeIdx + 1)?.text?.takeIf { it.isNotBlank() && it != current }
+        return current to next
     }
 
     suspend fun ensureLoaded(title: String, artist: String, durationMs: Long): Boolean {
         if (title.isBlank()) return false
         val key = trackKey(title, artist)
         if (cache.containsKey(key)) return true
-        if (key in failedKeys) return false
+        if (!inFlightKeys.add(key)) return false
 
-        return withContext(Dispatchers.IO) {
-            val loaded = fetchDirect(title, artist, durationMs)
-                ?: fetchSearch(title, artist)
-            if (loaded != null && loaded.isNotEmpty()) {
-                cache[key] = loaded
-                true
-            } else {
-                failedKeys.add(key)
-                false
+        return try {
+            withContext(Dispatchers.IO) {
+                val cleanTitle = cleanQueryTitle(title)
+                val primaryArtist = artist.split(primaryArtistSplitRegex).firstOrNull()?.trim().orEmpty()
+
+                var hadTransientError = false
+                val attempts = LinkedHashSet<Pair<String, String>>().apply {
+                    add(title.trim() to artist.trim())
+                    if (cleanTitle.isNotBlank()) add(cleanTitle to artist.trim())
+                    if (cleanTitle.isNotBlank() && primaryArtist.isNotBlank()) add(cleanTitle to primaryArtist)
+                    if (cleanTitle.isNotBlank()) add(cleanTitle to "")
+                }
+
+                var loaded: List<TimedLine>? = null
+                for ((t, a) in attempts) {
+                    val direct = fetchDirect(t, a, durationMs)
+                    if (direct.networkError) hadTransientError = true
+                    if (!direct.lines.isNullOrEmpty()) {
+                        loaded = direct.lines
+                        break
+                    }
+                    val search = fetchSearch(t, a)
+                    if (search.networkError) hadTransientError = true
+                    if (!search.lines.isNullOrEmpty()) {
+                        loaded = search.lines
+                        break
+                    }
+                }
+
+                if (!loaded.isNullOrEmpty()) {
+                    cache[key] = loaded
+                    retryAfterMs.remove(key)
+                    true
+                } else {
+                    val delayMs = if (hadTransientError) RETRY_TRANSIENT_MS else RETRY_NOT_FOUND_MS
+                    retryAfterMs[key] = System.currentTimeMillis() + delayMs
+                    false
+                }
             }
+        } finally {
+            inFlightKeys.remove(key)
         }
     }
 
-    fun isCurrentlyCached(title: String, artist: String): Boolean =
-        cache.containsKey(trackKey(title, artist))
+    private fun cleanQueryTitle(raw: String): String {
+        val stripped = raw.replace(suffixNoiseRegex, " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return stripped.ifBlank { raw.trim() }
+    }
 
-    private fun fetchDirect(title: String, artist: String, durationMs: Long): List<TimedLine>? {
+    private data class FetchResult(val lines: List<TimedLine>?, val networkError: Boolean)
+
+    private fun fetchDirect(title: String, artist: String, durationMs: Long): FetchResult {
+        if (title.isBlank() || artist.isBlank()) return FetchResult(null, false)
         return runCatching {
             val t = URLEncoder.encode(title.trim(), "UTF-8")
             val a = URLEncoder.encode(artist.trim(), "UTF-8")
             val durPart = if (durationMs > 5_000L) "&duration=${durationMs / 1000L}" else ""
             val url = URL("https://lrclib.net/api/get?track_name=$t&artist_name=$a$durPart")
-            val body = httpGet(url) ?: return null
-            parseBestLyrics(JSONObject(body))
-        }.getOrNull()
+            val resp = httpGet(url)
+            if (resp.body == null) return@runCatching FetchResult(null, resp.transientError)
+            FetchResult(parseBestLyrics(JSONObject(resp.body)), false)
+        }.getOrElse { FetchResult(null, true) }
     }
 
-    private fun fetchSearch(title: String, artist: String): List<TimedLine>? {
+    private fun fetchSearch(title: String, artist: String): FetchResult {
+        if (title.isBlank()) return FetchResult(null, false)
         return runCatching {
             val q = URLEncoder.encode("${title.trim()} ${artist.trim()}".trim(), "UTF-8")
             val url = URL("https://lrclib.net/api/search?q=$q")
-            val body = httpGet(url) ?: return null
-            val arr = JSONArray(body)
-            for (i in 0 until minOf(arr.length(), 4)) {
+            val resp = httpGet(url)
+            if (resp.body == null) return@runCatching FetchResult(null, resp.transientError)
+            val arr = JSONArray(resp.body)
+            for (i in 0 until minOf(arr.length(), 5)) {
                 val parsed = parseBestLyrics(arr.getJSONObject(i))
-                if (!parsed.isNullOrEmpty()) return parsed
+                if (!parsed.isNullOrEmpty()) return@runCatching FetchResult(parsed, false)
             }
-            null
-        }.getOrNull()
+            FetchResult(null, false)
+        }.getOrElse { FetchResult(null, true) }
     }
 
     private fun parseBestLyrics(obj: JSONObject): List<TimedLine>? {
         val synced = obj.optString("syncedLyrics", "").trim()
-        if (synced.isNotEmpty()) {
+        if (synced.isNotEmpty() && synced != "null") {
             val parsed = parseLrc(synced)
             if (parsed.isNotEmpty()) return parsed
         }
         val plain = obj.optString("plainLyrics", "").trim()
-        if (plain.isNotEmpty()) {
-            val first = plain.lineSequence()
+        if (plain.isNotEmpty() && plain != "null") {
+            val lines = plain.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-                .take(12)
+                .take(30)
                 .mapIndexed { idx, s -> TimedLine(idx * 4_500L, s) }
                 .toList()
-            if (first.isNotEmpty()) return first
+            if (lines.isNotEmpty()) return lines
         }
         return null
     }
@@ -122,16 +190,23 @@ object LrclibFetcher {
         return out
     }
 
-    private fun httpGet(url: URL): String? {
-        val conn = (url.openConnection() as? HttpURLConnection) ?: return null
+    private data class HttpResp(val body: String?, val transientError: Boolean)
+
+    private fun httpGet(url: URL): HttpResp {
+        val conn = (url.openConnection() as? HttpURLConnection) ?: return HttpResp(null, true)
         return try {
             conn.requestMethod = "GET"
-            conn.connectTimeout = 4_000
-            conn.readTimeout = 4_000
-            conn.setRequestProperty("User-Agent", "SmartNowBar-Curtana/4.3")
-            if (conn.responseCode in 200..299) {
-                conn.inputStream.bufferedReader().use { it.readText() }
-            } else null
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 5_000
+            conn.setRequestProperty("User-Agent", "SmartNowBar-Curtana/4.4")
+            val code = conn.responseCode
+            when {
+                code in 200..299 -> HttpResp(conn.inputStream.bufferedReader().use { it.readText() }, false)
+                code == 404 -> HttpResp(null, false)
+                else -> HttpResp(null, true)
+            }
+        } catch (_: Throwable) {
+            HttpResp(null, true)
         } finally {
             conn.disconnect()
         }

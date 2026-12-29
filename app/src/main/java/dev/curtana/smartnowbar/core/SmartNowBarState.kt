@@ -34,7 +34,8 @@ data class MediaSnapshot(
 data class LyricLine(
     val text: String,
     val sourcePackage: String,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val nextText: String? = null
 )
 
 data class BluetoothSnapshot(

@@ -8,9 +8,11 @@ if [ ! -d .git ]; then
 fi
 
 # Remove obsolete v1/v2 file so `unzip -o` upgrades never fail compilation
-rm -f app/src/main/java/dev/curtana/smartnowbar/core/CardActionDispatcher.kt
+rm -f app/src/main/java/dev/curtana/smartnowbar/core/CardActionDispatcher.kt \
+      app/src/main/java/dev/curtana/smartnowbar/core/LrclibLyricsFetcher.kt \
+      app/src/main/java/dev/curtana/smartnowbar/ui/AnimatedLyricTickerView.kt
 git add -A
-git commit -m "Smart Now Bar Root v4.3: Balanced width, no timer bar, LRCLIB live lyrics, live recents sync, studio TWS card" || echo "No new changes to commit."
+git commit -m "Smart Now Bar Root v4.5: Landscape shade peek, remove card mini header, intercept expanded card swipes" || echo "No new changes to commit."
 
 if ! git remote get-url origin >/dev/null 2>&1; then
   gh repo create "$REPO_NAME" --public --source=. --remote=origin --push

@@ -83,7 +83,7 @@ object SmartNowBarRuntime {
     private val _screenOn = MutableStateFlow(true)
     val screenOn: StateFlow<Boolean> = _screenOn.asStateFlow()
 
-    private val _lastEventLog = MutableStateFlow("Ready — v10 live lyrics, live recents sync & TWS studio card")
+    private val _lastEventLog = MutableStateFlow("Ready — v12 landscape shade peek, clean card & swipeable tabs")
     val lastEventLog: StateFlow<String> = _lastEventLog.asStateFlow()
 
     private val _lastSysfsNote = MutableStateFlow("Sysfs reader idle")

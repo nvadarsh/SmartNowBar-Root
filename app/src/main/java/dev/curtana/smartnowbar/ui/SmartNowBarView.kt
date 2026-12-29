@@ -60,12 +60,17 @@ class SmartNowBarView(
     private var lastConfig: NowBarConfig? = null
     private var lastCompactSlot: CompactSlot? = null
     private var lastCompactTabId: String? = null
+    private var lastExpandedTabId: String? = null
+    private var pendingSlideDirection: Int = 1
     private var isScrubbingSeekBar = false
 
     private var mediaSeekBar: SeekBar? = null
     private var mediaElapsedTv: TextView? = null
     private var mediaDurationTv: TextView? = null
-    private var mediaLyricTv: TextView? = null
+    private var mediaLyricContainer: LinearLayout? = null
+    private var mediaLyricCurrentTv: TextView? = null
+    private var mediaLyricNextTv: TextView? = null
+    private var lastDisplayedLyric: String? = null
     private var waveformCompact: WaveformView? = null
     private var waveformExpanded: WaveformView? = null
 
@@ -115,15 +120,16 @@ class SmartNowBarView(
         val tabs = engine.buildActiveTabs(state, config)
         val idx = engine.resolveSelectedTabIndex(tabs, state)
         val curId = tabs.getOrNull(idx)?.tabId
-        return curId != null && curId == lastCompactTabId
+        val trackedId = if (mode == Mode.EXPANDED_LOCK_SCREEN) lastExpandedTabId else lastCompactTabId
+        return curId != null && curId == trackedId
     }
 
     fun startAutoCloseBar(durationMs: Long) {}
     fun stopAutoCloseBar() {}
 
     fun updateLiveTicks() {
-        val state = lastState ?: return
-        val media = state.media ?: return
+        val liveState = SmartNowBarRuntime.engine.state.value
+        val media = liveState.media ?: lastState?.media ?: return
         val posMs = media.estimatedPositionMs()
         if (!isScrubbingSeekBar) {
             mediaSeekBar?.let { sb ->
@@ -134,10 +140,36 @@ class SmartNowBarView(
             mediaElapsedTv?.text = formatTime(posMs)
         }
         mediaDurationTv?.text = if (media.durationMs > 0L) formatTime(media.durationMs) else "--:--"
-        val liveLine = state.lyric?.text?.takeIf { it.isNotBlank() }
-        if (!liveLine.isNullOrBlank()) {
-            mediaLyricTv?.text = liveLine
+
+        val currentLine = liveState.lyric?.text?.trim().orEmpty()
+        val nextLine = liveState.lyric?.nextText?.trim().orEmpty()
+        val container = mediaLyricContainer
+        val curTv = mediaLyricCurrentTv
+        val nxtTv = mediaLyricNextTv
+        if (container != null && curTv != null && nxtTv != null) {
+            if (currentLine.isNotEmpty()) {
+                container.visibility = View.VISIBLE
+                if (currentLine != lastDisplayedLyric) {
+                    lastDisplayedLyric = currentLine
+                    curTv.text = currentLine
+                    curTv.isSelected = true
+                    curTv.animate().cancel()
+                    curTv.alpha = 0.25f
+                    curTv.translationY = dp(6).toFloat()
+                    curTv.animate().alpha(1f).translationY(0f).setDuration(200L).start()
+                }
+                if (nextLine.isNotEmpty() && nextLine != currentLine) {
+                    nxtTv.text = nextLine
+                    nxtTv.visibility = View.VISIBLE
+                } else {
+                    nxtTv.visibility = View.GONE
+                }
+            } else {
+                lastDisplayedLyric = null
+                container.visibility = View.GONE
+            }
         }
+
         waveformCompact?.setPlaying(media.isPlaying)
         waveformExpanded?.setPlaying(media.isPlaying)
     }
@@ -159,7 +191,10 @@ class SmartNowBarView(
         mediaSeekBar = null
         mediaElapsedTv = null
         mediaDurationTv = null
-        mediaLyricTv = null
+        mediaLyricContainer = null
+        mediaLyricCurrentTv = null
+        mediaLyricNextTv = null
+        lastDisplayedLyric = null
         waveformCompact = null
         waveformExpanded = null
 
@@ -367,6 +402,117 @@ class SmartNowBarView(
         addView(row)
     }
 
+    private fun isPointInsideSeekBar(root: View, rawX: Float, rawY: Float): Boolean {
+        if (root is SeekBar && root.visibility == View.VISIBLE) {
+            val loc = IntArray(2)
+            root.getLocationOnScreen(loc)
+            val pad = dp(12)
+            return rawX >= loc[0] - pad && rawX <= loc[0] + root.width + pad &&
+                rawY >= loc[1] - pad && rawY <= loc[1] + root.height + pad
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                if (isPointInsideSeekBar(root.getChildAt(i), rawX, rawY)) return true
+            }
+        }
+        return false
+    }
+
+    private inner class SwipeInterceptLayout(
+        context: Context,
+        private val canSwipe: Boolean
+    ) : LinearLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var intercepting = false
+        private var hitSeekBar = false
+        private var swipeFired = false
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (!canSwipe) return false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    hitSeekBar = isPointInsideSeekBar(this, ev.rawX, ev.rawY)
+                    intercepting = false
+                    swipeFired = false
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (hitSeekBar) return false
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    if (!intercepting && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
+                        intercepting = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
+                    return intercepting
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    intercepting = false
+                    hitSeekBar = false
+                    return false
+                }
+                else -> return false
+            }
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (!canSwipe) return super.onTouchEvent(ev)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    hitSeekBar = isPointInsideSeekBar(this, ev.rawX, ev.rawY)
+                    swipeFired = false
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (hitSeekBar || swipeFired) return true
+                    val dx = ev.rawX - downX
+                    getChildAt(0)?.translationX = (dx * 0.25f).coerceIn(-dp(40).toFloat(), dp(40).toFloat())
+                    val dragTrigger = maxOf(dp(42).toFloat(), touchSlop * 2.4f)
+                    if (abs(dx) >= dragTrigger) {
+                        swipeFired = true
+                        val dir = if (dx < 0) 1 else -1
+                        pendingSlideDirection = dir
+                        onInteraction?.invoke()
+                        onCompactSwipe?.invoke(dir)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = ev.rawX - downX
+                    val releaseTrigger = maxOf(dp(26).toFloat(), touchSlop * 1.4f)
+                    if (!hitSeekBar && !swipeFired && abs(dx) >= releaseTrigger) {
+                        swipeFired = true
+                        val dir = if (dx < 0) 1 else -1
+                        pendingSlideDirection = dir
+                        onInteraction?.invoke()
+                        onCompactSwipe?.invoke(dir)
+                    } else {
+                        getChildAt(0)?.animate()?.translationX(0f)?.setDuration(140L)?.start()
+                        if (!swipeFired) performClick()
+                    }
+                    intercepting = false
+                    hitSeekBar = false
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    getChildAt(0)?.animate()?.translationX(0f)?.setDuration(140L)?.start()
+                    intercepting = false
+                    hitSeekBar = false
+                    swipeFired = false
+                    return true
+                }
+                else -> return super.onTouchEvent(ev)
+            }
+        }
+    }
+
     private fun renderExpanded(
         state: SmartNowBarState,
         artwork: Bitmap?,
@@ -382,6 +528,7 @@ class SmartNowBarView(
         }
 
         if (tabs.isEmpty() && recents.isEmpty()) {
+            lastExpandedTabId = null
             visibility = View.GONE
             return
         }
@@ -389,6 +536,10 @@ class SmartNowBarView(
 
         val idx = engine.resolveSelectedTabIndex(tabs, state, now)
         val activeTab = tabs.getOrNull(idx)
+        val prevTabId = lastExpandedTabId
+        lastExpandedTabId = activeTab?.tabId
+        val tabChanged = prevTabId != null && activeTab != null && prevTabId != activeTab.tabId
+
         val bgSolid = withAlpha(parseColorSafe(config.bgColorHex, "#050608"), config.bgAlphaPercent.coerceIn(90, 100))
         val accent = parseColorSafe(config.accentColorHex, "#7FB7FF")
         val radius = config.cornerRadiusDp.coerceIn(14, 26)
@@ -399,51 +550,31 @@ class SmartNowBarView(
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
 
+        // Section 1: Clean swipeable card (mini header removed)
         if (activeTab != null) {
-            val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-            var downX = 0f
-            var swiped = false
-
-            val section1 = LinearLayout(context).apply {
+            val section1 = SwipeInterceptLayout(context, canSwipe = tabs.size > 1).apply {
                 orientation = LinearLayout.VERTICAL
                 background = solidBg(bgSolid, radius, borderCol, 1)
                 elevation = dp(8).toFloat()
+                clipChildren = true
+                clipToPadding = true
                 layoutParams = LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT,
                     LayoutParams.WRAP_CONTENT
                 ).apply { if (recents.isNotEmpty()) bottomMargin = dp(10) }
-
-                setOnTouchListener { v, ev ->
-                    if (tabs.size <= 1) return@setOnTouchListener false
-                    when (ev.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            downX = ev.rawX
-                            swiped = false
-                            true
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            val dx = ev.rawX - downX
-                            if (!swiped && abs(dx) > maxOf(dp(24).toFloat(), touchSlop * 1.6f)) {
-                                swiped = true
-                                onCompactSwipe?.invoke(if (dx < 0) 1 else -1)
-                            }
-                            true
-                        }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            if (!swiped) v.performClick()
-                            swiped = false
-                            true
-                        }
-                        else -> false
-                    }
-                }
             }
 
-            if (state.currentApp != null || tabs.size > 1) {
-                section1.addView(buildCardMiniHeader(state, tabs.size, idx, accent))
+            val tabBody = buildTabContent(activeTab, artwork, config, accent)
+            section1.addView(tabBody)
+            if (tabChanged) {
+                tabBody.translationX = (if (pendingSlideDirection >= 0) dp(34) else -dp(34)).toFloat()
+                tabBody.alpha = 0.35f
+                tabBody.animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .setDuration(210L)
+                    .start()
             }
-
-            section1.addView(buildTabContent(activeTab, artwork, config, accent))
             outerCol.addView(section1)
         }
 
@@ -454,86 +585,13 @@ class SmartNowBarView(
         addView(outerCol)
     }
 
-    private fun buildCardMiniHeader(
-        state: SmartNowBarState,
-        tabCount: Int,
-        tabIdx: Int,
-        accent: Int
-    ): LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), dp(8), dp(12), dp(2))
-
-        val curApp = state.currentApp
-        if (curApp != null) {
-            val chip = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = solidBg(Color.parseColor("#131823"), 10, withAlpha(accent, 35))
-                setPadding(dp(6), dp(3), dp(8), dp(3))
-                setOnClickListener {
-                    onInteraction?.invoke()
-                    AppInfoCache.launchApp(context, curApp.packageName)
-                    onAppOpened?.invoke(curApp.packageName)
-                }
-            }
-            AppInfoCache.getIcon(context, curApp.packageName)?.let { d ->
-                chip.addView(ImageView(context).apply {
-                    setImageDrawable(d)
-                    layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) }
-                })
-            }
-            chip.addView(TextView(context).apply {
-                text = "${curApp.label} · Open"
-                textSize = 9.5f
-                setTextColor(Color.parseColor("#E2E8F0"))
-                setTypeface(typeface, Typeface.BOLD)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            addView(chip)
-        }
-
-        addView(View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f)
-        })
-
-        if (tabCount > 1) {
-            val nav = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            nav.addView(TextView(context).apply {
-                text = "‹"
-                textSize = 15f
-                setTextColor(accent)
-                setPadding(dp(6), 0, dp(6), 0)
-                setOnClickListener { onCompactSwipe?.invoke(-1) }
-            })
-            nav.addView(TextView(context).apply {
-                text = "${tabIdx + 1}/$tabCount"
-                textSize = 9.5f
-                setTextColor(Color.parseColor("#94A3B8"))
-                setTypeface(typeface, Typeface.BOLD)
-            })
-            nav.addView(TextView(context).apply {
-                text = "›"
-                textSize = 15f
-                setTextColor(accent)
-                setPadding(dp(6), 0, dp(4), 0)
-                setOnClickListener { onCompactSwipe?.invoke(1) }
-            })
-            addView(nav)
-        }
-    }
-
     private fun buildTabContent(
         tab: NowBarTab,
         artwork: Bitmap?,
         config: NowBarConfig,
         accent: Int
     ): View = when (tab) {
-        is NowBarTab.Media -> buildMediaSection(tab.media, tab.lyric?.text, artwork, config, accent)
+        is NowBarTab.Media -> buildMediaSection(tab.media, tab.lyric?.text, tab.lyric?.nextText, artwork, config, accent)
         is NowBarTab.Bluetooth -> buildBluetoothSection(tab.bt, accent)
         is NowBarTab.Charging -> buildChargingSection(tab.charging, accent)
         is NowBarTab.Torch -> buildTorchSection(accent)
@@ -546,6 +604,7 @@ class SmartNowBarView(
     private fun buildMediaSection(
         media: MediaSnapshot,
         lyricText: String?,
+        lyricNextText: String?,
         artwork: Bitmap?,
         config: NowBarConfig,
         accent: Int
@@ -619,33 +678,47 @@ class SmartNowBarView(
         }
         addView(topRow)
 
-        val lyricBox = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = solidBg(Color.parseColor("#101520"), 10, withAlpha(accent, 30))
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+        // Clean floating 2-line lyrics directly inside the first card (no inner pill, no label, no placeholder)
+        val curClean = lyricText?.trim().orEmpty()
+        val nxtClean = lyricNextText?.trim().orEmpty()
+        val lyricCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (curClean.isNotEmpty()) View.VISIBLE else View.GONE
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(9)
+                topMargin = dp(10)
+                bottomMargin = dp(2)
             }
         }
-        lyricBox.addView(ImageView(context).apply {
-            setImageDrawable(ThemeIcons.icon(ThemeIcons.Kind.MUSIC_NOTE, accent))
-            layoutParams = LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(7) }
-        })
-        val lTv = TextView(context).apply {
-            text = lyricText?.takeIf { it.isNotBlank() } ?: "♪ Live lyrics synced via LRCLIB"
-            textSize = 12f
-            setTextColor(if (!lyricText.isNullOrBlank()) accent else Color.parseColor("#94A3B8"))
+        val curTv = TextView(context).apply {
+            text = curClean
+            textSize = 14f
+            setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
+            includeFontPadding = true
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MARQUEE
             marqueeRepeatLimit = -1
             isSelected = true
-            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
-        mediaLyricTv = lTv
-        lyricBox.addView(lTv)
-        addView(lyricBox)
+        val nxtTv = TextView(context).apply {
+            text = nxtClean
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            includeFontPadding = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = if (nxtClean.isNotEmpty() && nxtClean != curClean) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            }
+        }
+        lastDisplayedLyric = curClean.ifEmpty { null }
+        mediaLyricContainer = lyricCol
+        mediaLyricCurrentTv = curTv
+        mediaLyricNextTv = nxtTv
+        lyricCol.addView(curTv)
+        lyricCol.addView(nxtTv)
+        addView(lyricCol)
 
         val posMs = media.estimatedPositionMs()
         val seekRow = LinearLayout(context).apply {
