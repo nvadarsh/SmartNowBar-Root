@@ -83,7 +83,7 @@ object SmartNowBarRuntime {
     private val _screenOn = MutableStateFlow(true)
     val screenOn: StateFlow<Boolean> = _screenOn.asStateFlow()
 
-    private val _lastEventLog = MutableStateFlow("Ready — v12 landscape shade peek, clean card & swipeable tabs")
+    private val _lastEventLog = MutableStateFlow("Ready — v15 aurora, karaoke lyrics & hardened BT metadata")
     val lastEventLog: StateFlow<String> = _lastEventLog.asStateFlow()
 
     private val _lastSysfsNote = MutableStateFlow("Sysfs reader idle")
@@ -233,7 +233,7 @@ object SmartNowBarRuntime {
     }
 
     private fun btArtDir(context: Context): File =
-        File(context.filesDir, "bt_artwork").apply { mkdirs() }
+        File(context.filesDir, "bt_device_icon").apply { mkdirs() }
 
     private fun sanitizeMacKey(address: String): String =
         address.uppercase().replace(Regex("[^0-9A-F]"), "")

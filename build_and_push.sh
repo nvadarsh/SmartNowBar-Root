@@ -12,7 +12,7 @@ rm -f app/src/main/java/dev/curtana/smartnowbar/core/CardActionDispatcher.kt \
       app/src/main/java/dev/curtana/smartnowbar/core/LrclibLyricsFetcher.kt \
       app/src/main/java/dev/curtana/smartnowbar/ui/AnimatedLyricTickerView.kt
 git add -A
-git commit -m "Smart Now Bar Root v4.5: Landscape shade peek, remove card mini header, intercept expanded card swipes" || echo "No new changes to commit."
+git commit -m "Smart Now Bar Root v4.6: v14 aurora/karaoke/rings/BT meta + battery preserve, throttle, Node 24 CI" || echo "No new changes to commit."
 
 if ! git remote get-url origin >/dev/null 2>&1; then
   gh repo create "$REPO_NAME" --public --source=. --remote=origin --push

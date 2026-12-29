@@ -235,12 +235,13 @@ class SmartNowBarView(
         }
         val fixedWidthPx = desiredWidthPx.coerceAtMost(state.availableWidthPx.coerceAtLeast(dp(96)))
 
-        background = solidBg(
-            color = bgSolid,
-            radiusDp = radius,
-            strokeColor = if (config.enableGlowBorder) withAlpha(accent, 44) else Color.parseColor("#262D3B"),
-            strokeDp = 1
-        )
+        val density = resources.displayMetrics.density
+        applyCleanOutline((pillHeight / density / 2f).toInt())
+        background = if (config.enableGlowBorder) {
+            AuroraDrawable(bgSolid, accent, pillHeight / 2f, density)
+        } else {
+            solidBg(bgSolid, (pillHeight / density / 2f).toInt(), Color.parseColor("#262D3B"), 1)
+        }
         elevation = if (isLockScreen) dp(4).toFloat() else 0f
 
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -296,7 +297,7 @@ class SmartNowBarView(
                 row.addView(ImageView(context).apply {
                     if (customBt != null) {
                         setImageBitmap(customBt)
-                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        scaleType = ImageView.ScaleType.FIT_CENTER
                     } else {
                         setImageDrawable(ThemeIcons.icon(ThemeIcons.Kind.EARBUDS, accent))
                         scaleType = ImageView.ScaleType.FIT_CENTER
@@ -361,9 +362,9 @@ class SmartNowBarView(
             is CompactSlot.Media -> slot.title
             is CompactSlot.Activity -> slot.label
             is CompactSlot.Bluetooth -> when {
-                slot.leftPercent != null && slot.rightPercent != null -> "L${slot.leftPercent} R${slot.rightPercent}"
-                slot.batteryPercent != null -> "${slot.name.substringBefore(' ')} ${slot.batteryPercent}%"
-                else -> slot.name.substringBefore(' ')
+                slot.leftPercent != null || slot.rightPercent != null -> "${slot.name} · L ${slot.leftPercent ?: "–"} R ${slot.rightPercent ?: "–"}"
+                slot.batteryPercent != null -> "${slot.name} · ${slot.batteryPercent}%"
+                else -> slot.name
             }
             is CompactSlot.Charging -> String.format(Locale.US, "%.0fW · %d%%", slot.watts, slot.percent)
             is CompactSlot.CurrentApp -> slot.label
@@ -689,9 +690,9 @@ class SmartNowBarView(
                 bottomMargin = dp(2)
             }
         }
-        val curTv = TextView(context).apply {
+        val curTv = KaraokeTextView(context, accent).apply {
             text = curClean
-            textSize = 14f
+            textSize = 16f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             includeFontPadding = true
@@ -862,7 +863,7 @@ class SmartNowBarView(
         if (customArt != null) {
             artFrame.addView(ImageView(context).apply {
                 setImageBitmap(customArt)
-                scaleType = ImageView.ScaleType.CENTER_CROP
+                scaleType = ImageView.ScaleType.FIT_CENTER
                 layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
             })
         } else {
@@ -886,7 +887,7 @@ class SmartNowBarView(
             ellipsize = TextUtils.TruncateAt.END
         })
         infoCol.addView(TextView(context).apply {
-            text = if (customArt != null) "● CONNECTED · CUSTOM ART" else "● CONNECTED · AUDIO READY"
+            text = "● Connected"
             textSize = 10f
             letterSpacing = 0.06f
             setTextColor(Color.parseColor("#34D399"))
@@ -921,37 +922,13 @@ class SmartNowBarView(
     }
 
     private fun batteryChip(label: String, percent: Int, accent: Int, marginEndDp: Int): LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        background = solidBg(Color.parseColor("#111622"), 12, Color.parseColor("#263042"))
-        setPadding(dp(10), dp(7), dp(10), dp(8))
+        gravity = Gravity.CENTER
         layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
             if (marginEndDp > 0) marginEnd = dp(marginEndDp)
         }
-        val top = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        top.addView(TextView(context).apply {
-            text = label
-            textSize = 9.5f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        })
-        top.addView(TextView(context).apply {
-            text = "$percent%"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, Typeface.BOLD)
-        })
-        addView(top)
-        addView(ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = percent.coerceIn(0, 100)
-            progressTintList = ColorStateList.valueOf(if (percent <= 20) Color.parseColor("#EF4444") else accent)
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#252F42"))
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(5)).apply { topMargin = dp(5) }
-        })
+        val short = if (label.startsWith("HEADSET")) "BATT" else label
+        addView(BatteryRingView(context, short, percent.coerceIn(0, 100), accent),
+            LinearLayout.LayoutParams(dp(68), dp(68)))
     }
 
     private fun buildChargingSection(ch: ChargingSnapshot, accent: Int): LinearLayout = LinearLayout(context).apply {

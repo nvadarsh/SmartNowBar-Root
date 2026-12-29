@@ -85,6 +85,8 @@ class NowBarAccessibilityService : AccessibilityService() {
     private var lastRenderedCurrentApp: CurrentAppSnapshot? = null
     private var lastRenderedMedia: MediaSnapshot? = null
     private var lastRenderedBt: BluetoothSnapshot? = null
+    private var lastBtTick: Any? = null
+    private var poppedBtAddress: String? = null
     private var lastRenderedChg: ChargingSnapshot? = null
     private var lastRenderedActivities: List<ActivityCard> = emptyList()
     private var lastRenderedRecents: List<RecentAppEntry> = emptyList()
@@ -182,6 +184,7 @@ class NowBarAccessibilityService : AccessibilityService() {
                 SmartNowBarRuntime.btArtworkTick
             ) { state, art, cfg, _ -> Triple(state, art, cfg) }
                 .collect { (state, art, cfg) ->
+                    val btTick = SmartNowBarRuntime.btArtworkTick.value
                     refreshCutoutBudget(cfg)
                     val showCountdown = isPeekOpen && (!isLocked || !cfg.lockScreenExpandedByDefault)
                     compactView?.render(state, art, cfg, showCountdownBar = false, isLockScreen = isLocked)
@@ -192,6 +195,7 @@ class NowBarAccessibilityService : AccessibilityService() {
                         state.currentApp == lastRenderedCurrentApp &&
                         state.media == lastRenderedMedia &&
                         state.bluetooth == lastRenderedBt &&
+                        btTick == lastBtTick &&
                         state.charging == lastRenderedChg &&
                         state.activities == lastRenderedActivities &&
                         state.recentApps == lastRenderedRecents &&
@@ -204,9 +208,9 @@ class NowBarAccessibilityService : AccessibilityService() {
 
                     if (!skipExpandedRebuild) {
                         lastRenderedCurrentApp = state.currentApp
-                        lastRenderedCurrentApp = state.currentApp
-        lastRenderedMedia = state.media
+                        lastRenderedMedia = state.media
                         lastRenderedBt = state.bluetooth
+                        lastBtTick = btTick
                         lastRenderedChg = state.charging
                         lastRenderedActivities = state.activities
                         lastRenderedRecents = state.recentApps
@@ -225,6 +229,17 @@ class NowBarAccessibilityService : AccessibilityService() {
                     }
                     animateCompactIfChanged(compactView?.getCurrentCompactSlot())
                     updateVisibilityAndParams(cfg)
+
+                    // Island-style pop-up when a new audio device connects.
+                    val address = state.bluetooth?.address
+                    if (address != poppedBtAddress) {
+                        poppedBtAddress = address
+                        if (address != null) {
+                            SmartNowBarRuntime.engine.selectTab("bt:$address")
+                            val allowAutoPop = !isPeekOpen && !isLandscape && !(isGameForeground && cfg.gameModeHideDuringPlay)
+                            if (allowAutoPop) openPeekAnimated()
+                        }
+                    }
                 }
         }
 
@@ -560,14 +575,17 @@ class NowBarAccessibilityService : AccessibilityService() {
         expandedView?.let { v ->
             v.animate().cancel()
             v.alpha = 0f
-            v.scaleX = 0.94f
-            v.scaleY = 0.92f
+            val targetW = if (v.width > 0) v.width.toFloat() else expandedLayoutParams(cfg).width.toFloat()
+            v.pivotX = targetW / 2f
+            v.pivotY = 0f
+            v.scaleX = 0.45f
+            v.scaleY = 0.25f
             v.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(220L)
-                .setInterpolator(OvershootInterpolator(1.05f))
+                .setDuration(420L)
+                .setInterpolator(OvershootInterpolator(1.3f))
                 .start()
         }
         if (!isLocked || !cfg.lockScreenExpandedByDefault) {

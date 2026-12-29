@@ -14,10 +14,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -33,7 +33,7 @@ jobs:
           fi
 
       - name: Set up Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.11.1'
 
@@ -48,7 +48,7 @@ jobs:
           ls -lh out_apks
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SmartNowBar-Root-APKs
           path: out_apks/*.apk
@@ -61,7 +61,7 @@ jobs:
             gh release upload latest out_apks/*.apk --clobber
           else
             gh release create latest out_apks/*.apk \
-              --title "Smart Now Bar Root v4.5 (Latest)" \
+              --title "Smart Now Bar Root v4.6 (Latest)" \
               --notes "Swipeable themed tabs, Recent Apps row, opaque cards, and persistent su shell for Redmi Note 9 Pro (curtana) — LineageOS 15 / API 35." \
               --latest
           fi

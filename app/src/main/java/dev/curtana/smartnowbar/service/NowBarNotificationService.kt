@@ -62,6 +62,7 @@ class NowBarNotificationService : NotificationListenerService() {
         const val MAX_ARTWORK_PX = 256
         const val SYSFS_POLL_MS = 1_500L
         const val BT_DUMPSYS_POLL_MS = 10_000L
+        const val BT_META_REFRESH_MS = 60_000L
         const val MEM_POLL_MS = 12_000L
         const val PEEK_DURATION_MS = 4_200L
     }
@@ -81,7 +82,10 @@ class NowBarNotificationService : NotificationListenerService() {
 
     private var sysfsJob: Job? = null
     private var btPollJob: Job? = null
+    private var btMetaJob: Job? = null
     private var memPollJob: Job? = null
+    private var lastBtMetaAddress: String? = null
+    private var lastBtMetaElapsedMs: Long = 0L
     private var transientJob: Job? = null
 
     private var cameraManager: CameraManager? = null
@@ -373,12 +377,15 @@ class NowBarNotificationService : NotificationListenerService() {
         }
     }
 
-    private fun refreshBluetoothViaDumpsys() {
+    private fun refreshBluetoothViaDumpsys(forceMetadata: Boolean = false) {
         serviceScope.launch {
             val adapter = getSystemService(BluetoothManager::class.java)?.adapter
             if (adapter != null && !adapter.isEnabled) {
                 connectedBtAddress = null
                 connectedBtName = null
+                lastBtMetaAddress = null
+                lastBtMetaElapsedMs = 0L
+                btMetaJob?.cancel()
                 SmartNowBarRuntime.engine.updateBluetooth(null)
                 return@launch
             }
@@ -395,10 +402,33 @@ class NowBarNotificationService : NotificationListenerService() {
                         casePercent = hint.casePercent ?: prev?.casePercent
                     )
                 )
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val isNewDevice = hint.address != lastBtMetaAddress
+                val staleMeta = (nowElapsed - lastBtMetaElapsedMs) >= BT_META_REFRESH_MS
+                if (forceMetadata || isNewDevice || staleMeta) {
+                    lastBtMetaAddress = hint.address
+                    lastBtMetaElapsedMs = nowElapsed
+                    val retryCount = if (forceMetadata || isNewDevice) 2 else 1
+                    btMetaJob?.cancel()
+                    btMetaJob = serviceScope.launch {
+                        repeat(retryCount) { attempt ->
+                            val cur = SmartNowBarRuntime.engine.state.value.bluetooth ?: return@launch
+                            val rich = dev.curtana.smartnowbar.root.BluetoothMetadataReader
+                                .enrich(this@NowBarNotificationService, cur)
+                            if (SmartNowBarRuntime.engine.state.value.bluetooth?.address == rich.address) {
+                                SmartNowBarRuntime.engine.updateBluetooth(rich)
+                            }
+                            if (attempt + 1 < retryCount) delay(4_000L)
+                        }
+                    }
+                }
             } else {
                 // If dumpsys confirmed no active/connected device, clear stale chip.
                 val prev = SmartNowBarRuntime.engine.state.value.bluetooth
                 if (prev != null && connectedBtAddress == null) {
+                    lastBtMetaAddress = null
+                    lastBtMetaElapsedMs = 0L
+                    btMetaJob?.cancel()
                     SmartNowBarRuntime.engine.updateBluetooth(null)
                 }
             }
@@ -626,18 +656,15 @@ class NowBarNotificationService : NotificationListenerService() {
                     casePercent = existing?.takeIf { it.address == addr }?.casePercent
                 )
             )
-            SmartNowBarRuntime.emitSystemEvent(
-                SystemEventKind.BLUETOOTH,
-                "BT · $devName",
-                accentHex = "#60A5FA",
-                durationMs = 3_200L
-            )
             if (SmartNowBarRuntime.config.value.useRootBtDumpsys && SmartNowBarRuntime.rootGranted.value == true) {
-                refreshBluetoothViaDumpsys()
+                refreshBluetoothViaDumpsys(forceMetadata = true)
             }
         } else if (connectedBtAddress == addr) {
             connectedBtAddress = null
             connectedBtName = null
+            lastBtMetaAddress = null
+            lastBtMetaElapsedMs = 0L
+            btMetaJob?.cancel()
             SmartNowBarRuntime.engine.updateBluetooth(null)
             SmartNowBarRuntime.emitSystemEvent(
                 SystemEventKind.BLUETOOTH,
@@ -656,11 +683,15 @@ class NowBarNotificationService : NotificationListenerService() {
         val addr = device.address ?: return
         connectedBtAddress = addr
         connectedBtName = device.name ?: "Bluetooth Device"
+        val prev = SmartNowBarRuntime.engine.state.value.bluetooth?.takeIf { it.address == addr }
         SmartNowBarRuntime.engine.updateBluetooth(
             BluetoothSnapshot(
-                deviceName = connectedBtName ?: "Bluetooth Device",
+                deviceName = connectedBtName ?: prev?.deviceName ?: "Bluetooth Device",
                 address = addr,
-                batteryPercent = level
+                batteryPercent = level ?: prev?.batteryPercent,
+                leftPercent = prev?.leftPercent,
+                rightPercent = prev?.rightPercent,
+                casePercent = prev?.casePercent
             )
         )
         if (SmartNowBarRuntime.config.value.useRootBtDumpsys && SmartNowBarRuntime.rootGranted.value == true) {
@@ -760,6 +791,7 @@ class NowBarNotificationService : NotificationListenerService() {
         transientJob?.cancel()
         sysfsJob?.cancel()
         btPollJob?.cancel()
+        btMetaJob?.cancel()
         memPollJob?.cancel()
         chargingMonitor?.stop()
         chargingMonitor = null

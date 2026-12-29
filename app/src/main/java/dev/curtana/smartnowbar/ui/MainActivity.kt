@@ -17,9 +17,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import android.graphics.BitmapFactory
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -48,26 +46,6 @@ class MainActivity : AppCompatActivity() {
     private val btPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { refreshStatusLabels() }
-
-    private val btArtPicker = registerForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        val mac = SmartNowBarRuntime.engine.state.value.bluetooth?.address
-        if (uri == null) return@registerForActivityResult
-        if (mac.isNullOrBlank()) {
-            setupMessageText.text = "Connect a Bluetooth device first so its MAC can save artwork."
-            return@registerForActivityResult
-        }
-        val bmp = runCatching {
-            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()
-        if (bmp != null && SmartNowBarRuntime.saveBluetoothArtwork(this, mac, bmp)) {
-            setupMessageText.text = "Saved custom TWS artwork for $mac."
-            SmartNowBarRuntime.logEvent("BT artwork saved for $mac")
-        } else {
-            setupMessageText.text = "Could not decode selected Bluetooth image."
-        }
-    }
 
     private lateinit var rootStatusText: TextView
     private lateinit var listenerStatusText: TextView
@@ -106,7 +84,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        content.addView(header("Smart Now Bar · v4.5 Landscape & Swipe", 20f))
+        content.addView(header("Smart Now Bar · v4.6 Aurora & BT Meta", 20f))
         content.addView(caption("Auto-flowing background pill, fixed BT auto-grant & media card height, foreground-only Recent Apps with close X, and Game Mode shade peek."))
 
         // --- Card 1: Root & Permissions ---
@@ -356,18 +334,6 @@ class MainActivity : AppCompatActivity() {
         })
         rootCard.addView(switchRow("Use Root Bluetooth dumpsys Fallback", initialCfg.useRootBtDumpsys) {
             updateCfg { copy(useRootBtDumpsys = it) }
-        })
-        rootCard.addView(button("Pick Custom TWS Artwork for Connected BT MAC") {
-            btArtPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        })
-        rootCard.addView(button("Clear Connected BT Custom Artwork") {
-            val mac = SmartNowBarRuntime.engine.state.value.bluetooth?.address
-            if (mac != null) {
-                SmartNowBarRuntime.clearBluetoothArtwork(this, mac)
-                setupMessageText.text = "Cleared custom BT artwork for $mac."
-            } else {
-                setupMessageText.text = "No connected Bluetooth MAC active."
-            }
         })
         rootCard.addView(switchRow("Sample Recent App RAM (MB) via Root ps", initialCfg.useRootMemoryStats) {
             updateCfg { copy(useRootMemoryStats = it) }
