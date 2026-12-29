@@ -37,32 +37,6 @@ data class LyricLine(
     val timestampMs: Long
 )
 
-data class TimedLyricLine(
-    val timeMs: Long,
-    val text: String
-)
-
-data class SyncedLyricsBundle(
-    val trackKey: String,
-    val lines: List<TimedLyricLine>,
-    val isSynced: Boolean,
-    val source: String
-) {
-    fun findIndexAt(positionMs: Long): Int {
-        if (lines.isEmpty()) return -1
-        if (!isSynced) return 0
-        var active = -1
-        for (i in lines.indices) {
-            if (positionMs >= lines[i].timeMs) {
-                active = i
-            } else {
-                break
-            }
-        }
-        return active
-    }
-}
-
 data class BluetoothSnapshot(
     val deviceName: String,
     val address: String,
@@ -213,10 +187,7 @@ data class NowBarConfig(
     val lockScreenExpandedByDefault: Boolean = false,
     val showRecentsOnLockScreen: Boolean = false,
     val hideWhenShadeOpen: Boolean = true,
-    val showCurrentAppInPill: Boolean = true,
-    val prioritizeCurrentAppInPill: Boolean = true,
-    val showLyricsStrip: Boolean = true,
-    val autoFetchLyrics: Boolean = true,
+    val showCurrentAppInPill: Boolean = false,
     val autoCycleCompactPill: Boolean = true,
     val autoCycleSeconds: Int = 4,
     val gameModeHideDuringPlay: Boolean = true,
@@ -232,17 +203,20 @@ data class NowBarConfig(
     val showSystemEvents: Boolean = true,
     val showTorchIndicator: Boolean = true,
     val showMediaWaveform: Boolean = true,
+    val themePreset: String = "amoled",
+    val compactFixedWidthDp: Int = 148,
+    val expandedWidthPercent: Int = 70,
     val enableGlowBorder: Boolean = true,
-    val enableArtBlur: Boolean = true,
+    val enableArtBlur: Boolean = false,
     val compactOffsetXDp: Int = 72,
     val compactOffsetYDp: Int = 4,
     val compactHeightDp: Int = 30,
     val lockPillMaxWidthPercent: Int = 56,
     val expandedBottomMarginDp: Int = 36,
-    val bgColorHex: String = "#0F141F",
+    val bgColorHex: String = "#050608",
     val accentColorHex: String = "#7FB7FF",
-    val bgAlphaPercent: Int = 97,
-    val cornerRadiusDp: Int = 22,
+    val bgAlphaPercent: Int = 100,
+    val cornerRadiusDp: Int = 20,
     val useRootSysfs: Boolean = true,
     val useRootBtDumpsys: Boolean = true,
     val useRootMemoryStats: Boolean = true,
@@ -268,7 +242,6 @@ sealed interface CompactSlot {
 data class SmartNowBarState(
     val media: MediaSnapshot? = null,
     val lyric: LyricLine? = null,
-    val syncedLyrics: SyncedLyricsBundle? = null,
     val bluetooth: BluetoothSnapshot? = null,
     val charging: ChargingSnapshot? = null,
     val currentApp: CurrentAppSnapshot? = null,

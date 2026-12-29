@@ -18,9 +18,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.OvershootInterpolator
-import android.view.animation.PathInterpolator
 import androidx.core.content.ContextCompat
 import dev.curtana.smartnowbar.core.ActivityCard
 import dev.curtana.smartnowbar.core.AppInfoCache
@@ -90,8 +88,6 @@ class NowBarAccessibilityService : AccessibilityService() {
     private var lastRenderedArt: Bitmap? = null
     private var lastRenderedCfg: NowBarConfig? = null
     private var lastRenderedLocked: Boolean = false
-    private var lastRenderedSyncedKey: String? = null
-    private val smoothEase = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
 
     private val keyguardLockedListener = KeyguardManager.KeyguardLockedStateListener { locked ->
         mainHandler.post { handleLockStateChanged(locked) }
@@ -176,8 +172,9 @@ class NowBarAccessibilityService : AccessibilityService() {
             combine(
                 SmartNowBarRuntime.engine.state,
                 SmartNowBarRuntime.artwork,
-                SmartNowBarRuntime.config
-            ) { state, art, cfg -> Triple(state, art, cfg) }
+                SmartNowBarRuntime.config,
+                SmartNowBarRuntime.btArtworkTick
+            ) { state, art, cfg, _ -> Triple(state, art, cfg) }
                 .collect { (state, art, cfg) ->
                     refreshCutoutBudget(cfg)
                     val showCountdown = isPeekOpen && (!isLocked || !cfg.lockScreenExpandedByDefault)
@@ -196,8 +193,7 @@ class NowBarAccessibilityService : AccessibilityService() {
                         state.torchOn == lastRenderedTorch &&
                         art === lastRenderedArt &&
                         cfg == lastRenderedCfg &&
-                        isLocked == lastRenderedLocked &&
-                        state.syncedLyrics?.trackKey == lastRenderedSyncedKey
+                        isLocked == lastRenderedLocked
 
                     if (!skipExpandedRebuild) {
                         lastRenderedMedia = state.media
@@ -211,8 +207,6 @@ class NowBarAccessibilityService : AccessibilityService() {
                         lastRenderedArt = art
                         lastRenderedCfg = cfg
                         lastRenderedLocked = isLocked
-        lastRenderedSyncedKey = state.syncedLyrics?.trackKey
-                        lastRenderedSyncedKey = state.syncedLyrics?.trackKey
                         expandedView?.render(state, art, cfg, showCountdownBar = showCountdown, isLockScreen = isLocked)
                         if (showCountdown) {
                             expandedView?.startAutoCloseBar(cfg.autoCloseSeconds * 1000L)
@@ -240,8 +234,7 @@ class NowBarAccessibilityService : AccessibilityService() {
                         compactView?.updateLiveTicks()
                         expandedView?.updateLiveTicks()
                     }
-                    val hasSynced = SmartNowBarRuntime.engine.state.value.syncedLyrics?.isSynced == true
-                    delay(if (hasMedia && hasSynced) 400L else 1_000L)
+                    delay(1_000L)
                 } else {
                     delay(2_500L)
                 }
@@ -271,10 +264,6 @@ class NowBarAccessibilityService : AccessibilityService() {
                 val sinceSwipe = android.os.SystemClock.elapsedRealtime() - SmartNowBarRuntime.lastManualSwipeElapsedMs
                 if (sinceSwipe < 12_000L) continue
                 val state = SmartNowBarRuntime.engine.state.value
-                val pinnedToFgApp = cfg.showCurrentAppInPill && cfg.prioritizeCurrentAppInPill &&
-                    state.currentApp != null && state.currentApp.packageName !in cfg.blacklistedPackages &&
-                    state.currentApp.packageName != state.media?.packageName
-                if (pinnedToFgApp) continue
                 if (SmartNowBarRuntime.engine.buildActiveTabs(state, cfg).size > 1) {
                     SmartNowBarRuntime.engine.cycleTab(cfg, 1)
                 }
@@ -390,17 +379,6 @@ class NowBarAccessibilityService : AccessibilityService() {
                 if (pkg != prevPkg) {
                     SmartNowBarRuntime.recordAppOpened(this, pkg)
                 }
-            } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                pkg.isNotBlank() && AppInfoCache.isHomeLauncher(this, pkg)
-            ) {
-                if (isGameForeground) {
-                    isGameForeground = false
-                }
-                if (SmartNowBarRuntime.engine.state.value.currentApp != null) {
-                    SmartNowBarRuntime.engine.updateCurrentApp(null)
-                    refreshCutoutBudget(cfg)
-                    updateVisibilityAndParams(cfg)
-                }
             }
         }
     }
@@ -498,22 +476,16 @@ class NowBarAccessibilityService : AccessibilityService() {
         updateVisibilityAndParams(cfg)
         expandedView?.let { v ->
             v.animate().cancel()
-            val slideFromY = dp(if (isLocked) 22 else -20).toFloat()
-            v.pivotX = if (v.width > 0) v.width / 2f else resources.displayMetrics.widthPixels / 2f
-            v.pivotY = if (isLocked && v.height > 0) v.height.toFloat() else 0f
             v.alpha = 0f
-            v.scaleX = 0.86f
-            v.scaleY = 0.80f
-            v.translationY = slideFromY
+            v.scaleX = 0.94f
+            v.scaleY = 0.92f
             v.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .translationY(0f)
-                .setDuration(420L)
-                .setInterpolator(smoothEase)
+                .setDuration(220L)
+                .setInterpolator(OvershootInterpolator(1.05f))
                 .start()
-            v.playOpeningCascade()
         }
         if (!isLocked || !cfg.lockScreenExpandedByDefault) {
             scheduleAutoClose()
@@ -531,19 +503,15 @@ class NowBarAccessibilityService : AccessibilityService() {
             return
         }
         v.animate().cancel()
-        val slideToY = dp(if (isLocked) 16 else -16).toFloat()
         v.animate()
             .alpha(0f)
-            .scaleX(0.88f)
-            .scaleY(0.84f)
-            .translationY(slideToY)
-            .setDuration(300L)
-            .setInterpolator(AccelerateDecelerateInterpolator())
+            .scaleX(0.95f)
+            .scaleY(0.93f)
+            .setDuration(160L)
             .withEndAction {
                 v.alpha = 1f
                 v.scaleX = 1f
                 v.scaleY = 1f
-                v.translationY = 0f
                 if (!isPeekOpen) {
                     updateVisibilityAndParams(SmartNowBarRuntime.config.value)
                 }
@@ -582,17 +550,15 @@ class NowBarAccessibilityService : AccessibilityService() {
             if (sig != "hidden") {
                 compactView?.let { v ->
                     v.animate().cancel()
-                    v.pivotX = if (isLocked && v.width > 0) v.width / 2f else 0f
-                    v.pivotY = if (v.height > 0) v.height / 2f else dp(15).toFloat()
-                    v.scaleX = 0.72f
-                    v.scaleY = 0.84f
-                    v.alpha = 0.25f
+                    v.scaleX = 0.88f
+                    v.scaleY = 0.88f
+                    v.alpha = 0.72f
                     v.animate()
                         .scaleX(1f)
                         .scaleY(1f)
                         .alpha(1f)
-                        .setDuration(380L)
-                        .setInterpolator(OvershootInterpolator(0.95f))
+                        .setDuration(240L)
+                        .setInterpolator(OvershootInterpolator(1.15f))
                         .start()
                 }
             }
@@ -650,7 +616,8 @@ class NowBarAccessibilityService : AccessibilityService() {
     private fun expandedLayoutParams(cfg: NowBarConfig): WindowManager.LayoutParams {
         val screenWidth = runCatching { windowManager.currentWindowMetrics.bounds.width() }
             .getOrDefault(resources.displayMetrics.widthPixels)
-        val width = (screenWidth - dp(20)).coerceAtLeast(dp(240))
+        val pct = cfg.expandedWidthPercent.coerceIn(50, 96) / 100f
+        val width = (screenWidth * pct).toInt().coerceAtLeast(dp(220))
         val watchOutside = isPeekOpen && (!isLocked || !cfg.lockScreenExpandedByDefault)
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -666,10 +633,12 @@ class NowBarAccessibilityService : AccessibilityService() {
         ).apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             if (isPeekOpen && !isLocked) {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = dp(cfg.compactOffsetYDp + cfg.compactHeightDp + 12)
+                gravity = Gravity.TOP or Gravity.START
+                x = dp(12)
+                y = dp(cfg.compactOffsetYDp + cfg.compactHeightDp + 14)
             } else {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                x = 0
                 y = dp(cfg.expandedBottomMarginDp)
             }
         }

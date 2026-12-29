@@ -8,9 +8,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
 import android.text.InputType
 import android.view.ViewGroup
 import android.widget.EditText
@@ -19,7 +17,9 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import android.graphics.BitmapFactory
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -47,21 +47,25 @@ class MainActivity : AppCompatActivity() {
 
     private val btPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        refreshStatusLabels()
-        if (granted) {
-            setupMessageText.text = "BLUETOOTH_CONNECT granted — refreshing earbuds..."
-            SmartNowBarRuntime.triggerBluetoothRefresh?.invoke()
-            Toast.makeText(this, "Bluetooth permission granted", Toast.LENGTH_SHORT).show()
+    ) { refreshStatusLabels() }
+
+    private val btArtPicker = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val mac = SmartNowBarRuntime.engine.state.value.bluetooth?.address
+        if (uri == null) return@registerForActivityResult
+        if (mac.isNullOrBlank()) {
+            setupMessageText.text = "Connect a Bluetooth device first so its MAC can save artwork."
+            return@registerForActivityResult
+        }
+        val bmp = runCatching {
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+        if (bmp != null && SmartNowBarRuntime.saveBluetoothArtwork(this, mac, bmp)) {
+            setupMessageText.text = "Saved custom TWS artwork for $mac."
+            SmartNowBarRuntime.logEvent("BT artwork saved for $mac")
         } else {
-            val permanentlyDenied = !shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)
-            if (permanentlyDenied) {
-                setupMessageText.text = "Android blocked the Bluetooth popup (denied twice). Opening App Permissions -> Nearby devices -> Allow."
-                Toast.makeText(this, "Enable Nearby devices -> Allow", Toast.LENGTH_LONG).show()
-                openAppPermissionsSettings()
-            } else {
-                setupMessageText.text = "Bluetooth permission was denied. Tap again or allow Nearby devices in App Info."
-            }
+            setupMessageText.text = "Could not decode selected Bluetooth image."
         }
     }
 
@@ -102,7 +106,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        content.addView(header("Smart Now Bar · v4.2 Lyrics & App (Curtana)", 20f))
+        content.addView(header("Smart Now Bar · v4.2 Crisp & Themes", 20f))
         content.addView(caption("Auto-flowing background pill, fixed BT auto-grant & media card height, foreground-only Recent Apps with close X, and Game Mode shade peek."))
 
         // --- Card 1: Root & Permissions ---
@@ -141,10 +145,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         statusCard.addView(button("Grant Bluetooth Connect Permission") {
-            handleGrantBluetoothClick()
-        })
-        statusCard.addView(button("Manual: App Permissions (Nearby devices)") {
-            openAppPermissionsSettings()
+            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
         })
         statusCard.addView(button("Manual: Notification Access Settings") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -202,9 +203,6 @@ class MainActivity : AppCompatActivity() {
         recentCard.addView(switchRow("Show Current Opened App in Pill", initialCfg.showCurrentAppInPill) {
             updateCfg { copy(showCurrentAppInPill = it) }
         })
-        recentCard.addView(switchRow("Prioritize Active App Over BG Music", initialCfg.prioritizeCurrentAppInPill) {
-            updateCfg { copy(prioritizeCurrentAppInPill = it) }
-        })
         blacklistSummaryText = caption(blacklistLabel(initialCfg.blacklistedPackages.size))
         recentCard.addView(blacklistSummaryText)
         recentCard.addView(button("Manage App Blacklist / Filter") {
@@ -246,12 +244,6 @@ class MainActivity : AppCompatActivity() {
         islandCard.addView(switchRow("Live Media Waveform Animation", initialCfg.showMediaWaveform) {
             updateCfg { copy(showMediaWaveform = it) }
         })
-        islandCard.addView(switchRow("Animated Lyrics + Thumbnail Strip Below", initialCfg.showLyricsStrip) {
-            updateCfg { copy(showLyricsStrip = it) }
-        })
-        islandCard.addView(switchRow("Auto-Fetch Synced Lyrics (LRCLIB)", initialCfg.autoFetchLyrics) {
-            updateCfg { copy(autoFetchLyrics = it) }
-        })
         islandCard.addView(switchRow("Icon-Only Pill When Showing Current App", initialCfg.compactIconOnlyIdle) {
             updateCfg { copy(compactIconOnlyIdle = it) }
         })
@@ -259,7 +251,27 @@ class MainActivity : AppCompatActivity() {
 
         // --- Card 5: Layout, Blur & Colors ---
         val styleCard = card()
-        styleCard.addView(sectionTitle("5. Layout, Blur & Colors"))
+        styleCard.addView(sectionTitle("5. Manual Themes, Width & Layout"))
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            "amoled" to "AMOLED",
+            "slate" to "Slate",
+            "midnight" to "Midnight",
+            "bamboo" to "Bamboo"
+        ).forEach { (key, label) ->
+            presetRow.addView(button(label) {
+                val (bgHex, accHex) = SmartNowBarRuntime.themePresetColors(key)
+                updateCfg { copy(themePreset = key, bgColorHex = bgHex, accentColorHex = accHex, enableArtBlur = false) }
+                setupMessageText.text = "Theme locked to $label (no auto color shift)."
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        }
+        styleCard.addView(presetRow)
+        styleCard.addView(sliderRow("Compact Pill Width (dp)", initialCfg.compactFixedWidthDp, 104, 220) {
+            updateCfg { copy(compactFixedWidthDp = it) }
+        })
+        styleCard.addView(sliderRow("Expanded Card Width (%)", initialCfg.expandedWidthPercent, 50, 96) {
+            updateCfg { copy(expandedWidthPercent = it) }
+        })
         styleCard.addView(switchRow("Enable Overlay Master Switch", initialCfg.overlayEnabled) {
             updateCfg { copy(overlayEnabled = it) }
         })
@@ -344,6 +356,18 @@ class MainActivity : AppCompatActivity() {
         })
         rootCard.addView(switchRow("Use Root Bluetooth dumpsys Fallback", initialCfg.useRootBtDumpsys) {
             updateCfg { copy(useRootBtDumpsys = it) }
+        })
+        rootCard.addView(button("Pick Custom TWS Artwork for Connected BT MAC") {
+            btArtPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        })
+        rootCard.addView(button("Clear Connected BT Custom Artwork") {
+            val mac = SmartNowBarRuntime.engine.state.value.bluetooth?.address
+            if (mac != null) {
+                SmartNowBarRuntime.clearBluetoothArtwork(this, mac)
+                setupMessageText.text = "Cleared custom BT artwork for $mac."
+            } else {
+                setupMessageText.text = "No connected Bluetooth MAC active."
+            }
         })
         rootCard.addView(switchRow("Sample Recent App RAM (MB) via Root ps", initialCfg.useRootMemoryStats) {
             updateCfg { copy(useRootMemoryStats = it) }
@@ -467,60 +491,6 @@ class MainActivity : AppCompatActivity() {
     private fun updateCfg(transform: NowBarConfig.() -> NowBarConfig) {
         val next = SmartNowBarRuntime.config.value.transform()
         SmartNowBarRuntime.saveConfig(this, next)
-    }
-
-
-    private fun handleGrantBluetoothClick() {
-        val already = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.BLUETOOTH_CONNECT
-        ) == PackageManager.PERMISSION_GRANTED
-        if (already) {
-            refreshStatusLabels()
-            SmartNowBarRuntime.triggerBluetoothRefresh?.invoke()
-            setupMessageText.text = "BLUETOOTH_CONNECT is already granted — refreshed Bluetooth readout."
-            Toast.makeText(this, "Bluetooth already granted", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        lifecycleScope.launch {
-            val hasRoot = RootShell.hasRoot()
-            SmartNowBarRuntime.setRootGranted(hasRoot)
-            if (hasRoot) {
-                val res = RootAutoSetup.grantRuntimePermission(packageName, Manifest.permission.BLUETOOTH_CONNECT)
-                val nowGranted = ContextCompat.checkSelfPermission(
-                    this@MainActivity,
-                    Manifest.permission.BLUETOOTH_CONNECT
-                ) == PackageManager.PERMISSION_GRANTED
-                refreshStatusLabels()
-                if (nowGranted) {
-                    setupMessageText.text = "BLUETOOTH_CONNECT granted via root — refreshing earbuds..."
-                    SmartNowBarRuntime.triggerBluetoothRefresh?.invoke()
-                    Toast.makeText(this@MainActivity, "Bluetooth granted via root!", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                val flags = RootAutoSetup.inspectPermissionFlags(packageName, Manifest.permission.BLUETOOTH_CONNECT)
-                setupMessageText.text = "Root grant result: ${res.exceptionOrNull()?.message ?: "did not apply"} | $flags"
-            }
-            runCatching {
-                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-            }.onFailure { err ->
-                setupMessageText.text = "Could not launch popup (${err.message}). Opening App Info..."
-                openAppPermissionsSettings()
-            }
-        }
-    }
-
-    private fun openAppPermissionsSettings() {
-        runCatching {
-            val intent = Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", packageName, null)
-            )
-            startActivity(intent)
-        }.onFailure {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
-        }
     }
 
     private fun refreshStatusLabels() {

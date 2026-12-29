@@ -22,8 +22,7 @@ object PaletteExtractor {
 
     fun extractForMedia(cacheKey: String, bitmap: Bitmap?): TabPalette {
         if (bitmap == null || bitmap.isRecycled) return defaultMediaPalette
-        val cached = lastPalette
-        if (cacheKey == lastKey && cached != null) return cached
+        if (cacheKey == lastKey && lastPalette != null) return lastPalette!!
 
         val palette = runCatching {
             val tiny = Bitmap.createScaledBitmap(bitmap, 8, 8, true)

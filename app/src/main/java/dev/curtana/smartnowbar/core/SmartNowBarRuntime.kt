@@ -3,9 +3,12 @@ package dev.curtana.smartnowbar.core
 import android.app.PendingIntent
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -14,21 +17,20 @@ object SmartNowBarRuntime {
     private const val KEY_CURRENT_DIVISOR = "current_divisor_to_ma"
     private const val KEY_INVERT_SIGN = "invert_current_sign"
 
+    private const val KEY_THEME_PRESET = "cfg_theme_preset_v9"
+    private const val KEY_COMPACT_FIXED_W = "cfg_compact_fixed_w_v9"
+    private const val KEY_EXPANDED_W_PCT = "cfg_expanded_w_pct_v9"
     private const val KEY_OVERLAY_ENABLED = "cfg_overlay_enabled"
     private const val KEY_SHOW_COMPACT = "cfg_show_compact"
     private const val KEY_SHOW_LOCKSCREEN = "cfg_show_lockscreen"
     private const val KEY_LOCK_EXPANDED_DEFAULT = "cfg_lock_expanded_default_v5"
     private const val KEY_LOCK_SHOW_RECENTS = "cfg_lock_show_recents_v5"
     private const val KEY_HIDE_ON_SHADE = "cfg_hide_on_shade_v6"
-    private const val KEY_SHOW_CURRENT_APP = "cfg_show_current_app_v9"
-    private const val KEY_PRIORITIZE_CURRENT_APP = "cfg_prioritize_current_app_v9"
-    private const val KEY_SHOW_LYRICS_STRIP = "cfg_show_lyrics_strip_v9"
-    private const val KEY_AUTO_FETCH_LYRICS = "cfg_auto_fetch_lyrics_v9"
+    private const val KEY_SHOW_CURRENT_APP = "cfg_show_current_app_v7"
     private const val KEY_AUTO_CYCLE_PILL = "cfg_auto_cycle_pill_v7"
     private const val KEY_AUTO_CYCLE_SEC = "cfg_auto_cycle_sec_v7"
     private const val KEY_GAME_MODE_HIDE = "cfg_game_mode_hide_v7"
     private const val KEY_CUSTOM_GAMES = "cfg_custom_games_v7"
-    private const val KEY_LOCK_PILL_MAX_PCT = "cfg_lock_pill_max_pct_v7"
     private const val KEY_COMPACT_ICON_IDLE = "cfg_compact_icon_idle"
     private const val KEY_SHOW_RECENTS = "cfg_show_recents"
     private const val KEY_SHOW_APP_STATUS_MEM = "cfg_show_app_status_mem"
@@ -41,15 +43,16 @@ object SmartNowBarRuntime {
     private const val KEY_SHOW_TORCH = "cfg_show_torch"
     private const val KEY_SHOW_WAVEFORM = "cfg_show_waveform"
     private const val KEY_GLOW_BORDER = "cfg_glow_border"
-    private const val KEY_ENABLE_BLUR = "cfg_enable_blur"
+    private const val KEY_ENABLE_BLUR = "cfg_enable_blur_v9"
     private const val KEY_COMPACT_X_DP = "cfg_compact_x_dp"
     private const val KEY_COMPACT_Y_DP = "cfg_compact_y_dp"
     private const val KEY_COMPACT_H_DP = "cfg_compact_h_dp_v7"
+    private const val KEY_LOCK_PILL_MAX_PCT = "cfg_lock_pill_max_pct_v7"
     private const val KEY_EXPANDED_BOTTOM_DP = "cfg_expanded_bottom_dp"
-    private const val KEY_BG_COLOR = "cfg_bg_color_v4"
-    private const val KEY_ACCENT_COLOR = "cfg_accent_color"
-    private const val KEY_BG_ALPHA = "cfg_bg_alpha_v4"
-    private const val KEY_CORNER_RADIUS = "cfg_corner_radius"
+    private const val KEY_BG_COLOR = "cfg_bg_color_v9"
+    private const val KEY_ACCENT_COLOR = "cfg_accent_color_v9"
+    private const val KEY_BG_ALPHA = "cfg_bg_alpha_v9"
+    private const val KEY_CORNER_RADIUS = "cfg_corner_radius_v9"
     private const val KEY_USE_ROOT_SYSFS = "cfg_use_root_sysfs"
     private const val KEY_USE_ROOT_BT = "cfg_use_root_bt"
     private const val KEY_USE_ROOT_MEM = "cfg_use_root_mem"
@@ -60,9 +63,13 @@ object SmartNowBarRuntime {
 
     private val eventIdGen = AtomicLong(1L)
     private val recentHistory = ConcurrentHashMap<String, RecentAppEntry>()
+    private val btArtCache = ConcurrentHashMap<String, Bitmap>()
 
     private val _artwork = MutableStateFlow<Bitmap?>(null)
     val artwork: StateFlow<Bitmap?> = _artwork.asStateFlow()
+
+    private val _btArtworkTick = MutableStateFlow(0)
+    val btArtworkTick: StateFlow<Int> = _btArtworkTick.asStateFlow()
 
     private val _listenerConnected = MutableStateFlow(false)
     val listenerConnected: StateFlow<Boolean> = _listenerConnected.asStateFlow()
@@ -76,7 +83,7 @@ object SmartNowBarRuntime {
     private val _screenOn = MutableStateFlow(true)
     val screenOn: StateFlow<Boolean> = _screenOn.asStateFlow()
 
-    private val _lastEventLog = MutableStateFlow("Ready — no X/cancel buttons, auto-close active")
+    private val _lastEventLog = MutableStateFlow("Ready — v9 crisp themes, 3x2 recents & per-MAC BT art")
     val lastEventLog: StateFlow<String> = _lastEventLog.asStateFlow()
 
     private val _lastSysfsNote = MutableStateFlow("Sysfs reader idle")
@@ -95,10 +102,18 @@ object SmartNowBarRuntime {
     var torchToggle: (() -> Unit)? = null
 
     @Volatile
-    var triggerBluetoothRefresh: (() -> Unit)? = null
+    var lastManualSwipeElapsedMs: Long = 0L
 
     fun logEvent(msg: String) {
         _lastEventLog.value = msg
+    }
+
+    fun themePresetColors(preset: String): Pair<String, String> = when (preset) {
+        "amoled" -> "#050608" to "#7FB7FF"
+        "slate" -> "#141923" to "#93C5FD"
+        "midnight" -> "#0A1324" to "#38BDF8"
+        "bamboo" -> "#091611" to "#34D399"
+        else -> "#050608" to "#7FB7FF"
     }
 
     fun loadCalibration(context: Context): ChargingCalibration {
@@ -120,25 +135,27 @@ object SmartNowBarRuntime {
     fun loadConfig(context: Context): NowBarConfig {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val blacklist = p.getStringSet(KEY_BLACKLIST, emptySet())?.toSet() ?: emptySet()
+        val preset = p.getString(KEY_THEME_PRESET, "amoled") ?: "amoled"
+        val (defaultBg, defaultAcc) = themePresetColors(preset)
         val cfg = NowBarConfig(
+            themePreset = preset,
+            compactFixedWidthDp = p.getInt(KEY_COMPACT_FIXED_W, 148).coerceIn(104, 220),
+            expandedWidthPercent = p.getInt(KEY_EXPANDED_W_PCT, 70).coerceIn(50, 96),
             overlayEnabled = p.getBoolean(KEY_OVERLAY_ENABLED, true),
             showCompactStatusBar = p.getBoolean(KEY_SHOW_COMPACT, true),
             showOnLockScreen = p.getBoolean(KEY_SHOW_LOCKSCREEN, true),
             lockScreenExpandedByDefault = p.getBoolean(KEY_LOCK_EXPANDED_DEFAULT, false),
             showRecentsOnLockScreen = p.getBoolean(KEY_LOCK_SHOW_RECENTS, false),
             hideWhenShadeOpen = p.getBoolean(KEY_HIDE_ON_SHADE, true),
-            showCurrentAppInPill = p.getBoolean(KEY_SHOW_CURRENT_APP, true),
-            prioritizeCurrentAppInPill = p.getBoolean(KEY_PRIORITIZE_CURRENT_APP, true),
-            showLyricsStrip = p.getBoolean(KEY_SHOW_LYRICS_STRIP, true),
-            autoFetchLyrics = p.getBoolean(KEY_AUTO_FETCH_LYRICS, true),
+            showCurrentAppInPill = p.getBoolean(KEY_SHOW_CURRENT_APP, false),
             autoCycleCompactPill = p.getBoolean(KEY_AUTO_CYCLE_PILL, true),
             autoCycleSeconds = p.getInt(KEY_AUTO_CYCLE_SEC, 4).coerceIn(2, 10),
             gameModeHideDuringPlay = p.getBoolean(KEY_GAME_MODE_HIDE, true),
             customGamePackages = p.getStringSet(KEY_CUSTOM_GAMES, emptySet())?.toSet() ?: emptySet(),
             compactIconOnlyIdle = p.getBoolean(KEY_COMPACT_ICON_IDLE, false),
             showRecentAppsRow = p.getBoolean(KEY_SHOW_RECENTS, true),
-            showAppStatusAndMemory = p.getBoolean(KEY_SHOW_APP_STATUS_MEM, true),
-            maxRecentApps = p.getInt(KEY_MAX_RECENTS, 5).coerceIn(3, 10),
+            showAppStatusAndMemory = p.getBoolean(KEY_SHOW_APP_STATUS_MEM, false),
+            maxRecentApps = p.getInt(KEY_MAX_RECENTS, 6).coerceIn(3, 9),
             autoClearInactiveTasks = p.getBoolean(KEY_AUTO_CLEAR_INACTIVE, true),
             blacklistedPackages = blacklist,
             autoCloseSeconds = p.getInt(KEY_AUTO_CLOSE_SEC, 8).coerceIn(3, 15),
@@ -147,19 +164,19 @@ object SmartNowBarRuntime {
             showTorchIndicator = p.getBoolean(KEY_SHOW_TORCH, true),
             showMediaWaveform = p.getBoolean(KEY_SHOW_WAVEFORM, true),
             enableGlowBorder = p.getBoolean(KEY_GLOW_BORDER, true),
-            enableArtBlur = p.getBoolean(KEY_ENABLE_BLUR, true),
+            enableArtBlur = p.getBoolean(KEY_ENABLE_BLUR, false),
             compactOffsetXDp = p.getInt(KEY_COMPACT_X_DP, 72),
             compactOffsetYDp = p.getInt(KEY_COMPACT_Y_DP, 4),
             compactHeightDp = p.getInt(KEY_COMPACT_H_DP, 30),
             lockPillMaxWidthPercent = p.getInt(KEY_LOCK_PILL_MAX_PCT, 56).coerceIn(35, 85),
             expandedBottomMarginDp = p.getInt(KEY_EXPANDED_BOTTOM_DP, 36),
-            bgColorHex = p.getString(KEY_BG_COLOR, "#0F141F") ?: "#0F141F",
-            accentColorHex = p.getString(KEY_ACCENT_COLOR, "#7FB7FF") ?: "#7FB7FF",
-            bgAlphaPercent = p.getInt(KEY_BG_ALPHA, 97),
-            cornerRadiusDp = p.getInt(KEY_CORNER_RADIUS, 22),
+            bgColorHex = p.getString(KEY_BG_COLOR, defaultBg) ?: defaultBg,
+            accentColorHex = p.getString(KEY_ACCENT_COLOR, defaultAcc) ?: defaultAcc,
+            bgAlphaPercent = p.getInt(KEY_BG_ALPHA, 100),
+            cornerRadiusDp = p.getInt(KEY_CORNER_RADIUS, 20),
             useRootSysfs = p.getBoolean(KEY_USE_ROOT_SYSFS, true),
             useRootBtDumpsys = p.getBoolean(KEY_USE_ROOT_BT, true),
-            useRootMemoryStats = p.getBoolean(KEY_USE_ROOT_MEM, true),
+            useRootMemoryStats = p.getBoolean(KEY_USE_ROOT_MEM, false),
             nativeLockMediaKey = p.getString(KEY_NATIVE_MEDIA_KEY, "") ?: "",
             hideNativeLockMedia = p.getBoolean(KEY_HIDE_NATIVE_MEDIA, false)
         )
@@ -170,6 +187,9 @@ object SmartNowBarRuntime {
     fun saveConfig(context: Context, updated: NowBarConfig) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
+            .putString(KEY_THEME_PRESET, updated.themePreset)
+            .putInt(KEY_COMPACT_FIXED_W, updated.compactFixedWidthDp)
+            .putInt(KEY_EXPANDED_W_PCT, updated.expandedWidthPercent)
             .putBoolean(KEY_OVERLAY_ENABLED, updated.overlayEnabled)
             .putBoolean(KEY_SHOW_COMPACT, updated.showCompactStatusBar)
             .putBoolean(KEY_SHOW_LOCKSCREEN, updated.showOnLockScreen)
@@ -177,14 +197,10 @@ object SmartNowBarRuntime {
             .putBoolean(KEY_LOCK_SHOW_RECENTS, updated.showRecentsOnLockScreen)
             .putBoolean(KEY_HIDE_ON_SHADE, updated.hideWhenShadeOpen)
             .putBoolean(KEY_SHOW_CURRENT_APP, updated.showCurrentAppInPill)
-            .putBoolean(KEY_PRIORITIZE_CURRENT_APP, updated.prioritizeCurrentAppInPill)
-            .putBoolean(KEY_SHOW_LYRICS_STRIP, updated.showLyricsStrip)
-            .putBoolean(KEY_AUTO_FETCH_LYRICS, updated.autoFetchLyrics)
             .putBoolean(KEY_AUTO_CYCLE_PILL, updated.autoCycleCompactPill)
             .putInt(KEY_AUTO_CYCLE_SEC, updated.autoCycleSeconds)
             .putBoolean(KEY_GAME_MODE_HIDE, updated.gameModeHideDuringPlay)
             .putStringSet(KEY_CUSTOM_GAMES, updated.customGamePackages.toSet())
-            .putInt(KEY_LOCK_PILL_MAX_PCT, updated.lockPillMaxWidthPercent)
             .putBoolean(KEY_COMPACT_ICON_IDLE, updated.compactIconOnlyIdle)
             .putBoolean(KEY_SHOW_RECENTS, updated.showRecentAppsRow)
             .putBoolean(KEY_SHOW_APP_STATUS_MEM, updated.showAppStatusAndMemory)
@@ -201,6 +217,7 @@ object SmartNowBarRuntime {
             .putInt(KEY_COMPACT_X_DP, updated.compactOffsetXDp)
             .putInt(KEY_COMPACT_Y_DP, updated.compactOffsetYDp)
             .putInt(KEY_COMPACT_H_DP, updated.compactHeightDp)
+            .putInt(KEY_LOCK_PILL_MAX_PCT, updated.lockPillMaxWidthPercent)
             .putInt(KEY_EXPANDED_BOTTOM_DP, updated.expandedBottomMarginDp)
             .putString(KEY_BG_COLOR, updated.bgColorHex)
             .putString(KEY_ACCENT_COLOR, updated.accentColorHex)
@@ -215,8 +232,42 @@ object SmartNowBarRuntime {
         _config.value = updated
     }
 
-    @Volatile
-    var lastManualSwipeElapsedMs: Long = 0L
+    private fun btArtDir(context: Context): File =
+        File(context.filesDir, "bt_artwork").apply { mkdirs() }
+
+    private fun sanitizeMacKey(address: String): String =
+        address.uppercase().replace(Regex("[^0-9A-F]"), "")
+
+    fun saveBluetoothArtwork(context: Context, address: String, source: Bitmap): Boolean = runCatching {
+        val key = sanitizeMacKey(address)
+        if (key.isEmpty()) return false
+        val scaled = Bitmap.createScaledBitmap(source, 256, 256, true)
+        val out = File(btArtDir(context), "$key.png")
+        FileOutputStream(out).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.PNG, 95, fos)
+        }
+        btArtCache[key] = scaled
+        _btArtworkTick.value = _btArtworkTick.value + 1
+        true
+    }.getOrDefault(false)
+
+    fun getBluetoothArtwork(context: Context, address: String?): Bitmap? {
+        if (address.isNullOrBlank()) return null
+        val key = sanitizeMacKey(address)
+        btArtCache[key]?.let { return it }
+        val file = File(btArtDir(context), "$key.png")
+        if (!file.exists()) return null
+        val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() ?: return null
+        btArtCache[key] = decoded
+        return decoded
+    }
+
+    fun clearBluetoothArtwork(context: Context, address: String) {
+        val key = sanitizeMacKey(address)
+        btArtCache.remove(key)
+        runCatching { File(btArtDir(context), "$key.png").delete() }
+        _btArtworkTick.value = _btArtworkTick.value + 1
+    }
 
     fun recordAppOpened(context: Context, packageName: String) {
         if (!AppInfoCache.isRealLaunchableApp(context, packageName)) return
