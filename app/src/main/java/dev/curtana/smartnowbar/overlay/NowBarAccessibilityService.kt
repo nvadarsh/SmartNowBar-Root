@@ -29,7 +29,10 @@ import dev.curtana.smartnowbar.core.MediaSnapshot
 import dev.curtana.smartnowbar.core.NotificationPeek
 import dev.curtana.smartnowbar.core.NowBarConfig
 import dev.curtana.smartnowbar.core.RecentAppEntry
+import dev.curtana.smartnowbar.core.LrclibFetcher
+import dev.curtana.smartnowbar.core.LyricLine
 import dev.curtana.smartnowbar.core.SmartNowBarRuntime
+import dev.curtana.smartnowbar.root.RootRecentAppsReader
 import dev.curtana.smartnowbar.core.SystemToastEvent
 import dev.curtana.smartnowbar.root.RootShell
 import dev.curtana.smartnowbar.ui.SmartNowBarView
@@ -472,6 +475,12 @@ class NowBarAccessibilityService : AccessibilityService() {
     private fun openPeekAnimated() {
         val cfg = SmartNowBarRuntime.config.value
         isPeekOpen = true
+        scope.launch {
+            val alive = RootRecentAppsReader.queryActiveRecentPackages()
+            if (alive.isNotEmpty()) {
+                SmartNowBarRuntime.pruneRecentApps(alive)
+            }
+        }
         rerender(cfg)
         updateVisibilityAndParams(cfg)
         expandedView?.let { v ->
@@ -633,8 +642,8 @@ class NowBarAccessibilityService : AccessibilityService() {
         ).apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             if (isPeekOpen && !isLocked) {
-                gravity = Gravity.TOP or Gravity.START
-                x = dp(12)
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = 0
                 y = dp(cfg.compactOffsetYDp + cfg.compactHeightDp + 14)
             } else {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL

@@ -19,7 +19,7 @@ object SmartNowBarRuntime {
 
     private const val KEY_THEME_PRESET = "cfg_theme_preset_v9"
     private const val KEY_COMPACT_FIXED_W = "cfg_compact_fixed_w_v9"
-    private const val KEY_EXPANDED_W_PCT = "cfg_expanded_w_pct_v9"
+    private const val KEY_EXPANDED_W_PCT = "cfg_expanded_w_pct_v10"
     private const val KEY_OVERLAY_ENABLED = "cfg_overlay_enabled"
     private const val KEY_SHOW_COMPACT = "cfg_show_compact"
     private const val KEY_SHOW_LOCKSCREEN = "cfg_show_lockscreen"
@@ -83,7 +83,7 @@ object SmartNowBarRuntime {
     private val _screenOn = MutableStateFlow(true)
     val screenOn: StateFlow<Boolean> = _screenOn.asStateFlow()
 
-    private val _lastEventLog = MutableStateFlow("Ready — v9 crisp themes, 3x2 recents & per-MAC BT art")
+    private val _lastEventLog = MutableStateFlow("Ready — v10 live lyrics, live recents sync & TWS studio card")
     val lastEventLog: StateFlow<String> = _lastEventLog.asStateFlow()
 
     private val _lastSysfsNote = MutableStateFlow("Sysfs reader idle")
@@ -140,7 +140,7 @@ object SmartNowBarRuntime {
         val cfg = NowBarConfig(
             themePreset = preset,
             compactFixedWidthDp = p.getInt(KEY_COMPACT_FIXED_W, 148).coerceIn(104, 220),
-            expandedWidthPercent = p.getInt(KEY_EXPANDED_W_PCT, 70).coerceIn(50, 96),
+            expandedWidthPercent = p.getInt(KEY_EXPANDED_W_PCT, 94).coerceIn(50, 96),
             overlayEnabled = p.getBoolean(KEY_OVERLAY_ENABLED, true),
             showCompactStatusBar = p.getBoolean(KEY_SHOW_COMPACT, true),
             showOnLockScreen = p.getBoolean(KEY_SHOW_LOCKSCREEN, true),
@@ -299,6 +299,19 @@ object SmartNowBarRuntime {
     fun clearRecentApps() {
         recentHistory.clear()
         publishRecentsSnapshot()
+    }
+
+    fun pruneRecentApps(alivePackages: Set<String>) {
+        if (alivePackages.isEmpty()) return
+        val currentPkg = engine.state.value.currentApp?.packageName
+        var changed = false
+        recentHistory.keys.toList().forEach { pkg ->
+            if (pkg !in alivePackages && pkg != currentPkg) {
+                recentHistory.remove(pkg)
+                changed = true
+            }
+        }
+        if (changed) publishRecentsSnapshot()
     }
 
     fun updateRecentMemoryMap(memMapMb: Map<String, Int>) {

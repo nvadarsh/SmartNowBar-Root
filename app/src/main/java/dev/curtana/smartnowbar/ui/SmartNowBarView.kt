@@ -41,11 +41,6 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
-/**
- * Smart Now Bar v9 (zero blur, manual themes, fixed-width pill, running-ticker tab slide,
- * 2-section expanded deck with lyrics above media controls, "Currently open" above icon,
- * markline-aligned width, 3x2 Recent Apps grid with close X, and per-MAC Bluetooth artwork).
- */
 class SmartNowBarView(
     context: Context,
     private val mode: Mode,
@@ -70,7 +65,7 @@ class SmartNowBarView(
     private var mediaSeekBar: SeekBar? = null
     private var mediaElapsedTv: TextView? = null
     private var mediaDurationTv: TextView? = null
-    private var autoCloseBar: View? = null
+    private var mediaLyricTv: TextView? = null
     private var waveformCompact: WaveformView? = null
     private var waveformExpanded: WaveformView? = null
 
@@ -123,26 +118,12 @@ class SmartNowBarView(
         return curId != null && curId == lastCompactTabId
     }
 
-    fun startAutoCloseBar(durationMs: Long) {
-        val bar = autoCloseBar ?: return
-        bar.animate().cancel()
-        bar.visibility = View.VISIBLE
-        bar.pivotX = 0f
-        bar.scaleX = 1f
-        bar.animate()
-            .scaleX(0f)
-            .setDuration(durationMs.coerceAtLeast(1_000L))
-            .start()
-    }
-
-    fun stopAutoCloseBar() {
-        val bar = autoCloseBar ?: return
-        bar.animate().cancel()
-        bar.visibility = View.GONE
-    }
+    fun startAutoCloseBar(durationMs: Long) {}
+    fun stopAutoCloseBar() {}
 
     fun updateLiveTicks() {
-        val media = lastState?.media ?: return
+        val state = lastState ?: return
+        val media = state.media ?: return
         val posMs = media.estimatedPositionMs()
         if (!isScrubbingSeekBar) {
             mediaSeekBar?.let { sb ->
@@ -153,6 +134,10 @@ class SmartNowBarView(
             mediaElapsedTv?.text = formatTime(posMs)
         }
         mediaDurationTv?.text = if (media.durationMs > 0L) formatTime(media.durationMs) else "--:--"
+        val liveLine = state.lyric?.text?.takeIf { it.isNotBlank() }
+        if (!liveLine.isNullOrBlank()) {
+            mediaLyricTv?.text = liveLine
+        }
         waveformCompact?.setPlaying(media.isPlaying)
         waveformExpanded?.setPlaying(media.isPlaying)
     }
@@ -174,7 +159,7 @@ class SmartNowBarView(
         mediaSeekBar = null
         mediaElapsedTv = null
         mediaDurationTv = null
-        autoCloseBar = null
+        mediaLyricTv = null
         waveformCompact = null
         waveformExpanded = null
 
@@ -183,13 +168,10 @@ class SmartNowBarView(
 
         when (mode) {
             Mode.COMPACT_STATUS_BAR -> renderCompact(state, config, isLockScreen)
-            Mode.EXPANDED_LOCK_SCREEN -> renderExpanded(state, artwork, config, showCountdownBar, isLockScreen)
+            Mode.EXPANDED_LOCK_SCREEN -> renderExpanded(state, artwork, config, isLockScreen)
         }
     }
 
-    // -----------------------------------------------------------------------
-    // COMPACT PILL: Fixed width, manual theme, zero dots, running-ticker slide
-    // -----------------------------------------------------------------------
     private fun renderCompact(state: SmartNowBarState, config: NowBarConfig, isLockScreen: Boolean) {
         val tabs = engine.buildActiveTabs(state, config)
         if (state.shadeExpanded || state.availableWidthPx < state.minReadableWidthPx || tabs.isEmpty()) {
@@ -211,7 +193,6 @@ class SmartNowBarView(
         val radius = if (isLockScreen) 22 else config.cornerRadiusDp.coerceIn(12, 24)
         val pillHeight = if (isLockScreen) dp(42) else dp(config.compactHeightDp.coerceIn(24, 38))
 
-        // Fixed width locked to user setting, clamped cleanly inside cutout / lock budget
         val desiredWidthPx = if (isLockScreen) {
             dp((config.compactFixedWidthDp + 44).coerceIn(160, 260))
         } else {
@@ -222,7 +203,7 @@ class SmartNowBarView(
         background = solidBg(
             color = bgSolid,
             radiusDp = radius,
-            strokeColor = if (config.enableGlowBorder) withAlpha(accent, 42) else Color.parseColor("#262D3B"),
+            strokeColor = if (config.enableGlowBorder) withAlpha(accent, 44) else Color.parseColor("#262D3B"),
             strokeDp = 1
         )
         elevation = if (isLockScreen) dp(4).toFloat() else 0f
@@ -273,7 +254,6 @@ class SmartNowBarView(
             }
         }
 
-        // Leading icon: custom per-MAC TWS art -> app icon -> crisp vector icon
         val iconSize = dp(if (isLockScreen) 22 else 17)
         when (slot) {
             is CompactSlot.Bluetooth -> {
@@ -336,16 +316,6 @@ class SmartNowBarView(
             return
         }
 
-        if (slot is CompactSlot.Progress) {
-            row.addView(ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-                isIndeterminate = slot.indeterminate
-                max = 100
-                progress = ((slot.fraction ?: 0f) * 100).toInt()
-                progressTintList = ColorStateList.valueOf(accent)
-                layoutParams = LinearLayout.LayoutParams(dp(24), dp(4)).apply { marginEnd = dp(5) }
-            })
-        }
-
         val labelText = when (slot) {
             is CompactSlot.PeekNotification -> slot.title
             is CompactSlot.SystemEvent -> slot.label
@@ -365,7 +335,6 @@ class SmartNowBarView(
             CompactSlot.Hidden -> ""
         }
 
-        // Running ticker / marquee text (NO dots!)
         val tickerTv = TextView(context).apply {
             text = labelText
             textSize = if (isLockScreen) 12.5f else 11.5f
@@ -392,24 +361,16 @@ class SmartNowBarView(
         if (tabChanged) {
             tickerTv.translationX = dp(24).toFloat()
             tickerTv.alpha = 0.25f
-            tickerTv.animate()
-                .translationX(0f)
-                .alpha(1f)
-                .setDuration(240L)
-                .start()
+            tickerTv.animate().translationX(0f).alpha(1f).setDuration(240L).start()
         }
 
         addView(row)
     }
 
-    // -----------------------------------------------------------------------
-    // EXPANDED PANEL (2 SECTIONS ONLY, ZERO BLUR, MARKLINE WIDTH, 3x2 GRID)
-    // -----------------------------------------------------------------------
     private fun renderExpanded(
         state: SmartNowBarState,
         artwork: Bitmap?,
         config: NowBarConfig,
-        showCountdownBar: Boolean,
         isLockScreen: Boolean
     ) {
         val now = System.currentTimeMillis()
@@ -428,46 +389,142 @@ class SmartNowBarView(
 
         val idx = engine.resolveSelectedTabIndex(tabs, state, now)
         val activeTab = tabs.getOrNull(idx)
-        val bgSolid = withAlpha(parseColorSafe(config.bgColorHex, "#050608"), config.bgAlphaPercent.coerceIn(88, 100))
+        val bgSolid = withAlpha(parseColorSafe(config.bgColorHex, "#050608"), config.bgAlphaPercent.coerceIn(90, 100))
         val accent = parseColorSafe(config.accentColorHex, "#7FB7FF")
         val radius = config.cornerRadiusDp.coerceIn(14, 26)
-        val borderCol = if (config.enableGlowBorder) withAlpha(accent, 48) else Color.parseColor("#2A3242")
+        val borderCol = if (config.enableGlowBorder) withAlpha(accent, 46) else Color.parseColor("#2A3242")
 
         val outerCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
 
-        // Section 1: Active Tab Card (NO top tab chips, NO bottom dots, NO blur!)
         if (activeTab != null) {
+            val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+            var downX = 0f
+            var swiped = false
+
             val section1 = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 background = solidBg(bgSolid, radius, borderCol, 1)
-                elevation = dp(6).toFloat()
+                elevation = dp(8).toFloat()
                 layoutParams = LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT,
                     LayoutParams.WRAP_CONTENT
-                ).apply { if (recents.isNotEmpty()) bottomMargin = dp(8) }
+                ).apply { if (recents.isNotEmpty()) bottomMargin = dp(10) }
+
+                setOnTouchListener { v, ev ->
+                    if (tabs.size <= 1) return@setOnTouchListener false
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = ev.rawX
+                            swiped = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = ev.rawX - downX
+                            if (!swiped && abs(dx) > maxOf(dp(24).toFloat(), touchSlop * 1.6f)) {
+                                swiped = true
+                                onCompactSwipe?.invoke(if (dx < 0) 1 else -1)
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            if (!swiped) v.performClick()
+                            swiped = false
+                            true
+                        }
+                        else -> false
+                    }
+                }
             }
 
-            val bar = View(context).apply {
-                setBackgroundColor(accent)
-                visibility = if (showCountdownBar) View.VISIBLE else View.GONE
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(2))
+            if (state.currentApp != null || tabs.size > 1) {
+                section1.addView(buildCardMiniHeader(state, tabs.size, idx, accent))
             }
-            autoCloseBar = bar
-            section1.addView(bar)
 
             section1.addView(buildTabContent(activeTab, artwork, config, accent))
             outerCol.addView(section1)
         }
 
-        // Section 2: Recent Apps 3x2 Grid (icon + name + close X only, NO timestamps/RAM/status)
         if (recents.isNotEmpty()) {
             outerCol.addView(buildRecentAppsGridCard(recents, bgSolid, accent, borderCol, radius))
         }
 
         addView(outerCol)
+    }
+
+    private fun buildCardMiniHeader(
+        state: SmartNowBarState,
+        tabCount: Int,
+        tabIdx: Int,
+        accent: Int
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(12), dp(8), dp(12), dp(2))
+
+        val curApp = state.currentApp
+        if (curApp != null) {
+            val chip = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = solidBg(Color.parseColor("#131823"), 10, withAlpha(accent, 35))
+                setPadding(dp(6), dp(3), dp(8), dp(3))
+                setOnClickListener {
+                    onInteraction?.invoke()
+                    AppInfoCache.launchApp(context, curApp.packageName)
+                    onAppOpened?.invoke(curApp.packageName)
+                }
+            }
+            AppInfoCache.getIcon(context, curApp.packageName)?.let { d ->
+                chip.addView(ImageView(context).apply {
+                    setImageDrawable(d)
+                    layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) }
+                })
+            }
+            chip.addView(TextView(context).apply {
+                text = "${curApp.label} · Open"
+                textSize = 9.5f
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setTypeface(typeface, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            addView(chip)
+        }
+
+        addView(View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f)
+        })
+
+        if (tabCount > 1) {
+            val nav = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            nav.addView(TextView(context).apply {
+                text = "‹"
+                textSize = 15f
+                setTextColor(accent)
+                setPadding(dp(6), 0, dp(6), 0)
+                setOnClickListener { onCompactSwipe?.invoke(-1) }
+            })
+            nav.addView(TextView(context).apply {
+                text = "${tabIdx + 1}/$tabCount"
+                textSize = 9.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+                setTypeface(typeface, Typeface.BOLD)
+            })
+            nav.addView(TextView(context).apply {
+                text = "›"
+                textSize = 15f
+                setTextColor(accent)
+                setPadding(dp(6), 0, dp(4), 0)
+                setOnClickListener { onCompactSwipe?.invoke(1) }
+            })
+            addView(nav)
+        }
     }
 
     private fun buildTabContent(
@@ -486,7 +543,6 @@ class SmartNowBarView(
         is NowBarTab.CurrentApp -> buildCurrentAppSection(tab.app.packageName, tab.app.label, accent)
     }
 
-    // Lyrics embedded directly ABOVE the media controls (zero blur, crisp solid surface)
     private fun buildMediaSection(
         media: MediaSnapshot,
         lyricText: String?,
@@ -495,7 +551,7 @@ class SmartNowBarView(
         accent: Int
     ): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), dp(10), dp(12), dp(10))
+        setPadding(dp(14), dp(10), dp(14), dp(12))
 
         val topRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -508,13 +564,13 @@ class SmartNowBarView(
         }
 
         val artWrap = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(50), dp(50)).apply { marginEnd = dp(10) }
+            layoutParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(12) }
         }
         artWrap.addView(ImageView(context).apply {
             if (artwork != null && !artwork.isRecycled) setImageBitmap(artwork)
             else setImageDrawable(AppInfoCache.getIcon(context, media.packageName) ?: ThemeIcons.icon(ThemeIcons.Kind.MUSIC_NOTE, accent))
             scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LayoutParams(dp(50), dp(50))
+            layoutParams = LayoutParams(dp(54), dp(54))
         })
         if (artwork != null) {
             AppInfoCache.getIcon(context, media.packageName)?.let { badge ->
@@ -522,7 +578,7 @@ class SmartNowBarView(
                     setImageDrawable(badge)
                     background = solidBg(Color.parseColor("#E6050608"), 5)
                     setPadding(dp(1), dp(1), dp(1), dp(1))
-                    layoutParams = LayoutParams(dp(16), dp(16)).apply { gravity = Gravity.BOTTOM or Gravity.END }
+                    layoutParams = LayoutParams(dp(17), dp(17)).apply { gravity = Gravity.BOTTOM or Gravity.END }
                 })
             }
         }
@@ -534,7 +590,7 @@ class SmartNowBarView(
         }
         textCol.addView(TextView(context).apply {
             text = media.title
-            textSize = 14.5f
+            textSize = 15.5f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             maxLines = 1
@@ -544,7 +600,7 @@ class SmartNowBarView(
         if (media.artist.isNotBlank()) {
             textCol.addView(TextView(context).apply {
                 text = media.artist
-                textSize = 11.5f
+                textSize = 12f
                 setTextColor(Color.parseColor("#CBD5E1"))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -556,41 +612,54 @@ class SmartNowBarView(
             val wf = WaveformView(context).apply {
                 setBarColor(accent)
                 setPlaying(media.isPlaying)
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(16)).apply { marginStart = dp(8) }
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(18)).apply { marginStart = dp(8) }
             }
             waveformExpanded = wf
             topRow.addView(wf)
         }
         addView(topRow)
 
-        // Embedded lyrics line ABOVE SeekBar and media controls
-        if (!lyricText.isNullOrBlank()) {
-            addView(TextView(context).apply {
-                text = lyricText
-                textSize = 11.5f
-                setTextColor(accent)
-                setTypeface(typeface, Typeface.BOLD)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MARQUEE
-                isSelected = true
-                setPadding(0, dp(7), 0, 0)
-            })
+        val lyricBox = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = solidBg(Color.parseColor("#101520"), 10, withAlpha(accent, 30))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(9)
+            }
         }
+        lyricBox.addView(ImageView(context).apply {
+            setImageDrawable(ThemeIcons.icon(ThemeIcons.Kind.MUSIC_NOTE, accent))
+            layoutParams = LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(7) }
+        })
+        val lTv = TextView(context).apply {
+            text = lyricText?.takeIf { it.isNotBlank() } ?: "♪ Live lyrics synced via LRCLIB"
+            textSize = 12f
+            setTextColor(if (!lyricText.isNullOrBlank()) accent else Color.parseColor("#94A3B8"))
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isSelected = true
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        mediaLyricTv = lTv
+        lyricBox.addView(lTv)
+        addView(lyricBox)
 
-        // SeekBar + timestamps
         val posMs = media.estimatedPositionMs()
         val seekRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(6)
+                topMargin = dp(7)
             }
         }
         val elapsedTv = TextView(context).apply {
             text = formatTime(posMs)
-            textSize = 10f
+            textSize = 10.5f
             setTextColor(Color.parseColor("#CBD5E1"))
-            minWidth = dp(32)
+            minWidth = dp(34)
         }
         mediaElapsedTv = elapsedTv
         seekRow.addView(elapsedTv)
@@ -629,24 +698,21 @@ class SmartNowBarView(
 
         val durTv = TextView(context).apply {
             text = if (media.durationMs > 0L) formatTime(media.durationMs) else "--:--"
-            textSize = 10f
+            textSize = 10.5f
             setTextColor(Color.parseColor("#CBD5E1"))
             gravity = Gravity.END
-            minWidth = dp(32)
+            minWidth = dp(34)
         }
         mediaDurationTv = durTv
         seekRow.addView(durTv)
         addView(seekRow)
 
-        // Fixed-size YouTube Music transport controls (46dp Prev | 54dp white Play/Pause | 46dp Next)
         val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(58)).apply {
-                topMargin = dp(2)
-            }
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(60)).apply { topMargin = dp(2) }
         }
-        controls.addView(mediaBtn(ThemeIcons.Kind.PREV, "Previous", null, Color.parseColor("#38FFFFFF"), Color.WHITE, 46, 28, media.canSkipPrevious, 12) {
+        controls.addView(mediaBtn(ThemeIcons.Kind.PREV, "Previous", null, Color.parseColor("#38FFFFFF"), Color.WHITE, 46, 28, media.canSkipPrevious, 14) {
             onInteraction?.invoke()
             SmartNowBarRuntime.mediaBridge?.skipPrevious()
         })
@@ -659,12 +725,12 @@ class SmartNowBarView(
             54,
             28,
             true,
-            4
+            6
         ) {
             onInteraction?.invoke()
             SmartNowBarRuntime.mediaBridge?.togglePlayPause()
         })
-        controls.addView(mediaBtn(ThemeIcons.Kind.NEXT, "Next", null, Color.parseColor("#38FFFFFF"), Color.WHITE, 46, 28, media.canSkipNext, 12) {
+        controls.addView(mediaBtn(ThemeIcons.Kind.NEXT, "Next", null, Color.parseColor("#38FFFFFF"), Color.WHITE, 46, 28, media.canSkipNext, 14) {
             onInteraction?.invoke()
             SmartNowBarRuntime.mediaBridge?.skipNext()
         })
@@ -702,55 +768,69 @@ class SmartNowBarView(
         setOnClickListener { if (enabled) onClick() }
     }
 
-    // Bluetooth section with per-MAC custom TWS artwork & clean L/R/Case readouts
     private fun buildBluetoothSection(bt: BluetoothSnapshot, accent: Int): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), dp(10), dp(12), dp(10))
+        setPadding(dp(14), dp(8), dp(14), dp(14))
 
-        val header = LinearLayout(context).apply {
+        val customArt = SmartNowBarRuntime.getBluetoothArtwork(context, bt.address)
+        val heroRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(10)
             }
         }
-        val customArt = SmartNowBarRuntime.getBluetoothArtwork(context, bt.address)
-        header.addView(FrameLayout(context).apply {
-            background = solidBg(Color.parseColor("#181D29"), 12, withAlpha(accent, 45))
+
+        val artFrame = FrameLayout(context).apply {
+            background = solidBg(Color.parseColor("#0F141F"), 16, withAlpha(accent, 42))
             clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(10) }
-            addView(ImageView(context).apply {
-                if (customArt != null) {
-                    setImageBitmap(customArt)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-                } else {
-                    setImageDrawable(ThemeIcons.icon(ThemeIcons.Kind.EARBUDS, accent))
-                    layoutParams = LayoutParams(dp(30), dp(30)).apply { gravity = Gravity.CENTER }
-                }
+            layoutParams = LinearLayout.LayoutParams(dp(74), dp(74)).apply { marginEnd = dp(14) }
+        }
+        if (customArt != null) {
+            artFrame.addView(ImageView(context).apply {
+                setImageBitmap(customArt)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
             })
-        })
+        } else {
+            artFrame.addView(TwsIllustrationView(context).apply {
+                setLedColor(Color.parseColor("#22C55E"))
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            })
+        }
+        heroRow.addView(artFrame)
+
         val infoCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         infoCol.addView(TextView(context).apply {
             text = bt.deviceName
-            textSize = 14.5f
+            textSize = 16.5f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
         infoCol.addView(TextView(context).apply {
-            text = if (customArt != null) "CUSTOM TWS ART" else "BLUETOOTH CONNECTED"
-            textSize = 9.5f
+            text = if (customArt != null) "● CONNECTED · CUSTOM ART" else "● CONNECTED · AUDIO READY"
+            textSize = 10f
             letterSpacing = 0.06f
-            setTextColor(accent)
+            setTextColor(Color.parseColor("#34D399"))
             setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(3), 0, 0)
         })
-        header.addView(infoCol)
-        addView(header)
+        if (bt.batteryPercent != null && bt.leftPercent == null && bt.rightPercent == null) {
+            infoCol.addView(TextView(context).apply {
+                text = "Battery ${bt.batteryPercent}%"
+                textSize = 12.5f
+                setTextColor(accent)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        heroRow.addView(infoCol)
+        addView(heroRow)
 
         val barsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -758,71 +838,71 @@ class SmartNowBarView(
         }
         val hasTws = bt.leftPercent != null || bt.rightPercent != null || bt.casePercent != null
         if (hasTws) {
-            if (bt.leftPercent != null) barsRow.addView(batteryChip("L", bt.leftPercent, accent, 4))
-            if (bt.rightPercent != null) barsRow.addView(batteryChip("R", bt.rightPercent, accent, 4))
+            if (bt.leftPercent != null) barsRow.addView(batteryChip("L", bt.leftPercent, accent, 6))
+            if (bt.rightPercent != null) barsRow.addView(batteryChip("R", bt.rightPercent, accent, 6))
             if (bt.casePercent != null) barsRow.addView(batteryChip("CASE", bt.casePercent, accent, 0))
         } else if (bt.batteryPercent != null) {
-            barsRow.addView(batteryChip("BATTERY", bt.batteryPercent, accent, 0))
-        } else {
-            barsRow.addView(TextView(context).apply {
-                text = "Connected — tap BT Artwork in app to set image"
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#CBD5E1"))
-            })
+            barsRow.addView(batteryChip("HEADSET BATTERY", bt.batteryPercent, accent, 0))
         }
         addView(barsRow)
     }
 
     private fun batteryChip(label: String, percent: Int, accent: Int, marginEndDp: Int): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = solidBg(Color.parseColor("#141923"), 10, Color.parseColor("#2A3346"))
-        setPadding(dp(8), dp(6), dp(8), dp(6))
+        background = solidBg(Color.parseColor("#111622"), 12, Color.parseColor("#263042"))
+        setPadding(dp(10), dp(7), dp(10), dp(8))
         layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
             if (marginEndDp > 0) marginEnd = dp(marginEndDp)
         }
-        addView(TextView(context).apply {
+        val top = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(TextView(context).apply {
             text = label
-            textSize = 9f
+            textSize = 9.5f
             setTextColor(Color.parseColor("#94A3B8"))
             setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         })
-        addView(TextView(context).apply {
+        top.addView(TextView(context).apply {
             text = "$percent%"
-            textSize = 14f
+            textSize = 13f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
         })
+        addView(top)
         addView(ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = percent.coerceIn(0, 100)
-            progressTintList = ColorStateList.valueOf(accent)
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3346"))
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(3) }
+            progressTintList = ColorStateList.valueOf(if (percent <= 20) Color.parseColor("#EF4444") else accent)
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#252F42"))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(5)).apply { topMargin = dp(5) }
         })
     }
 
     private fun buildChargingSection(ch: ChargingSnapshot, accent: Int): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), dp(10), dp(12), dp(10))
+        setPadding(dp(14), dp(10), dp(14), dp(12))
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         row.addView(ImageView(context).apply {
             setImageDrawable(ThemeIcons.icon(ThemeIcons.Kind.LIGHTNING, accent))
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) }
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(12) }
         })
         row.addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(context).apply {
                 text = String.format(Locale.US, "%d%% · %.1f W", ch.percent, ch.watts)
-                textSize = 16f
+                textSize = 16.5f
                 setTextColor(Color.WHITE)
                 setTypeface(typeface, Typeface.BOLD)
             })
             addView(TextView(context).apply {
                 text = String.format(Locale.US, "%.0f mA · %.2f V · %.0f°C", ch.currentMa, ch.voltageV, ch.tempC)
-                textSize = 11f
+                textSize = 11.5f
                 setTextColor(Color.parseColor("#94A3B8"))
             })
         })
@@ -832,14 +912,14 @@ class SmartNowBarView(
     private fun buildTorchSection(accent: Int): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), dp(12), dp(12), dp(12))
+        setPadding(dp(14), dp(12), dp(14), dp(12))
         addView(ImageView(context).apply {
             setImageDrawable(ThemeIcons.icon(ThemeIcons.Kind.TORCH, accent))
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) }
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) }
         })
         addView(TextView(context).apply {
             text = "Flashlight ON · Tap to turn off"
-            textSize = 13.5f
+            textSize = 14f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
         })
@@ -853,11 +933,11 @@ class SmartNowBarView(
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(14), dp(10), dp(14), dp(12))
             AppInfoCache.getIcon(context, pkg)?.let { d ->
                 addView(ImageView(context).apply {
                     setImageDrawable(d)
-                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) }
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) }
                 })
             }
             addView(LinearLayout(context).apply {
@@ -865,7 +945,7 @@ class SmartNowBarView(
                 layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
                 addView(TextView(context).apply {
                     text = title
-                    textSize = 13.5f
+                    textSize = 14f
                     setTextColor(Color.WHITE)
                     setTypeface(typeface, Typeface.BOLD)
                     maxLines = 1
@@ -874,7 +954,7 @@ class SmartNowBarView(
                 if (body.isNotBlank()) {
                     addView(TextView(context).apply {
                         text = body
-                        textSize = 11.5f
+                        textSize = 12f
                         setTextColor(Color.parseColor("#CBD5E1"))
                         maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
@@ -892,7 +972,7 @@ class SmartNowBarView(
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             val iconKind = when (kind) {
                 SystemEventKind.CHARGING, SystemEventKind.LOW_BATTERY -> ThemeIcons.Kind.LIGHTNING
                 SystemEventKind.BLUETOOTH -> ThemeIcons.Kind.EARBUDS
@@ -901,20 +981,20 @@ class SmartNowBarView(
             }
             addView(ImageView(context).apply {
                 setImageDrawable(ThemeIcons.icon(iconKind, accent))
-                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(10) }
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(12) }
             })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(context).apply {
                     text = label
-                    textSize = 14f
+                    textSize = 14.5f
                     setTextColor(Color.WHITE)
                     setTypeface(typeface, Typeface.BOLD)
                 })
                 if (detail.isNotBlank()) {
                     addView(TextView(context).apply {
                         text = detail
-                        textSize = 11.5f
+                        textSize = 12f
                         setTextColor(Color.parseColor("#94A3B8"))
                     })
                 }
@@ -923,7 +1003,7 @@ class SmartNowBarView(
 
     private fun buildActivitySection(card: ActivityCard, accent: Int): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), dp(10), dp(12), dp(10))
+        setPadding(dp(14), dp(10), dp(14), dp(12))
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -931,7 +1011,7 @@ class SmartNowBarView(
         AppInfoCache.getIcon(context, card.packageName)?.let { d ->
             row.addView(ImageView(context).apply {
                 setImageDrawable(d)
-                layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(10) }
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) }
             })
         }
         row.addView(LinearLayout(context).apply {
@@ -939,7 +1019,7 @@ class SmartNowBarView(
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             addView(TextView(context).apply {
                 text = card.title
-                textSize = 13.5f
+                textSize = 14f
                 setTextColor(Color.WHITE)
                 setTypeface(typeface, Typeface.BOLD)
                 maxLines = 1
@@ -948,7 +1028,7 @@ class SmartNowBarView(
             if (card.subtitle.isNotBlank()) {
                 addView(TextView(context).apply {
                     text = card.subtitle
-                    textSize = 11f
+                    textSize = 11.5f
                     setTextColor(Color.parseColor("#94A3B8"))
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -972,30 +1052,29 @@ class SmartNowBarView(
         }
     }
 
-    // "Currently open" placed ABOVE the app icon (matches user's layout request)
     private fun buildCurrentAppSection(pkg: String, label: String, accent: Int): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setPadding(dp(12), dp(10), dp(12), dp(12))
+        setPadding(dp(14), dp(10), dp(14), dp(14))
         addView(TextView(context).apply {
             text = "Currently open"
-            textSize = 10f
+            textSize = 10.5f
             letterSpacing = 0.05f
             setTextColor(accent)
             setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+                bottomMargin = dp(8)
             }
         })
         AppInfoCache.getIcon(context, pkg)?.let { d ->
             addView(ImageView(context).apply {
                 setImageDrawable(d)
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply { bottomMargin = dp(6) }
+                layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply { bottomMargin = dp(7) }
             })
         }
         addView(TextView(context).apply {
             text = label
-            textSize = 13.5f
+            textSize = 14.5f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             maxLines = 1
@@ -1003,7 +1082,6 @@ class SmartNowBarView(
         })
     }
 
-    // Section 2: 3-column grid (3 per row, 2 rows = 6 apps), icon + name + close X ONLY
     private fun buildRecentAppsGridCard(
         recents: List<RecentAppEntry>,
         bgSolid: Int,
@@ -1013,20 +1091,32 @@ class SmartNowBarView(
     ): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         background = solidBg(bgSolid, radius, borderCol, 1)
-        elevation = dp(6).toFloat()
-        setPadding(dp(10), dp(10), dp(10), dp(10))
+        elevation = dp(8).toFloat()
+        setPadding(dp(12), dp(10), dp(12), dp(12))
         layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 
-        addView(TextView(context).apply {
+        val hdr = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        hdr.addView(TextView(context).apply {
             text = "RECENT APPS"
             textSize = 9.5f
             letterSpacing = 0.09f
             setTextColor(accent)
             setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         })
+        hdr.addView(TextView(context).apply {
+            text = "${recents.size.coerceAtMost(6)} active"
+            textSize = 9.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        addView(hdr)
 
         val capped = recents.take(6)
         val rows = capped.chunked(3)
@@ -1040,11 +1130,11 @@ class SmartNowBarView(
             for (c in 0 until 3) {
                 val entry = rowItems.getOrNull(c)
                 if (entry != null) {
-                    row.addView(buildRecentGridTile(entry, accent, if (c < 2) 6 else 0))
+                    row.addView(buildRecentGridTile(entry, accent, if (c < 2) 8 else 0))
                 } else {
                     row.addView(View(context).apply {
                         layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f).apply {
-                            if (c < 2) marginEnd = dp(6)
+                            if (c < 2) marginEnd = dp(8)
                         }
                     })
                 }
@@ -1058,33 +1148,33 @@ class SmartNowBarView(
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = solidBg(
-                color = if (entry.isCurrent) Color.parseColor("#1B2333") else Color.parseColor("#121620"),
-                radiusDp = 12,
-                strokeColor = if (entry.isCurrent) accent else Color.parseColor("#252D3D"),
+                color = if (entry.isCurrent) Color.parseColor("#182132") else Color.parseColor("#10141E"),
+                radiusDp = 14,
+                strokeColor = if (entry.isCurrent) accent else Color.parseColor("#242D3E"),
                 strokeDp = 1
             )
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (marginEndDp > 0) marginEnd = dp(marginEndDp)
             }
 
             val iconWrap = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(40))
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(44))
             }
             iconWrap.addView(ImageView(context).apply {
                 AppInfoCache.getIcon(context, entry.packageName)?.let { setImageDrawable(it) }
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                layoutParams = LayoutParams(dp(34), dp(34)).apply { gravity = Gravity.CENTER }
+                layoutParams = LayoutParams(dp(38), dp(38)).apply { gravity = Gravity.CENTER }
             })
             iconWrap.addView(TextView(context).apply {
                 text = "×"
-                textSize = 10.5f
+                textSize = 11f
                 setTextColor(Color.WHITE)
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 includeFontPadding = false
-                background = solidBg(Color.parseColor("#E6EF4444"), 9)
-                layoutParams = LayoutParams(dp(16), dp(16)).apply { gravity = Gravity.TOP or Gravity.END }
+                background = solidBg(Color.parseColor("#E6EF4444"), 10)
+                layoutParams = LayoutParams(dp(18), dp(18)).apply { gravity = Gravity.TOP or Gravity.END }
                 setOnClickListener {
                     onInteraction?.invoke()
                     val pkg = entry.packageName
@@ -1098,16 +1188,15 @@ class SmartNowBarView(
             })
             addView(iconWrap)
 
-            // Icon + name ONLY (no "Now", "1 new", "Playing", timestamps, or MB)
             addView(TextView(context).apply {
                 text = entry.label
-                textSize = 10f
+                textSize = 10.5f
                 setTextColor(Color.parseColor("#F1F5FA"))
                 setTypeface(typeface, Typeface.BOLD)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
-                setPadding(0, dp(3), 0, 0)
+                setPadding(0, dp(4), 0, 0)
             })
 
             setOnClickListener {
